@@ -481,6 +481,8 @@ func staticModelDefinitionsByChannel(channel string) []*ModelInfo {
 		return devinModelDefinitions()
 	case "meta", "muse":
 		return data.Meta
+	case "kiro":
+		return kiroModelDefinitions
 	default:
 		return nil
 	}
