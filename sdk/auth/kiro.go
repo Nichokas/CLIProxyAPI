@@ -92,6 +92,10 @@ func (a *KiroAuthenticator) Login(ctx context.Context, cfg *config.Config, opts 
 	if seed == "" {
 		seed = tok.RefreshToken
 	}
+	if seed == "" {
+		// Access-token-only imports still need a per-account file name.
+		seed = tok.AccessToken
+	}
 	digest := sha256.Sum256([]byte(seed))
 	providerLabel := tok.Provider
 	if providerLabel == "" {

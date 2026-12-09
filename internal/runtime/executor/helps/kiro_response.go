@@ -302,6 +302,10 @@ func (c *KiroClaudeConverter) Finish(estimateOutput func(string) int64) [][]byte
 
 // StopReason is tool_use when the turn called tools, else Kiro's normalized reason.
 func (c *KiroClaudeConverter) StopReason() string {
+	if c.stopReason == "max_tokens" {
+		// Truncation must stay visible even when it cut off a tool call.
+		return c.stopReason
+	}
 	if c.sawToolUse {
 		return "tool_use"
 	}

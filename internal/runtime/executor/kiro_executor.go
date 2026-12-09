@@ -403,13 +403,15 @@ func (e *KiroExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
 	if err != nil {
 		return resp, err
 	}
-	reporter.Publish(ctx, kiroUsageDetail(conv.Usage()))
-
 	payload := message
 	if p.responseFormat != sdktranslator.FormatClaude {
 		var param any
 		payload = sdktranslator.TranslateNonStream(ctx, sdktranslator.FormatClaude, p.responseFormat, req.Model, p.originalPayload, p.claudeBody, message, &param)
+		if helps.ApplyPatchTranslationError(param) != nil || len(payload) == 0 {
+			return resp, statusErr{code: http.StatusBadGateway, msg: helps.ApplyPatchUpstreamErrorMessage}
+		}
 	}
+	reporter.Publish(ctx, kiroUsageDetail(conv.Usage()))
 	return cliproxyexecutor.Response{Payload: payload, Headers: httpResp.Header.Clone()}, nil
 }
 
@@ -466,9 +468,16 @@ func (e *KiroExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 		}
 
 		conv := helps.NewKiroClaudeConverter(req.Model, p.inputTokens)
-		if !emit(conv.Start()) {
-			reporter.PublishFailure(ctx, ctx.Err())
-			return
+		// message_start waits for the first good upstream frame, so an error sent
+		// right after HTTP 200 still reaches the conductor before any payload and
+		// can be retried or refreshed.
+		started := false
+		start := func() bool {
+			if started {
+				return true
+			}
+			started = true
+			return emit(conv.Start())
 		}
 		reader := helps.NewKiroEventReader(httpResp.Body)
 		for {
@@ -490,12 +499,12 @@ func (e *KiroExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 				fail(kiroStreamErr(errEvent))
 				return
 			}
-			if !emit(events) {
+			if !start() || !emit(events) {
 				reporter.PublishFailure(ctx, ctx.Err())
 				return
 			}
 		}
-		if !emit(conv.Finish(kiroOutputEstimator(p.baseModel))) {
+		if !start() || !emit(conv.Finish(kiroOutputEstimator(p.baseModel))) {
 			reporter.PublishFailure(ctx, ctx.Err())
 			return
 		}
