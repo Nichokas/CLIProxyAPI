@@ -203,43 +203,42 @@ func (s *Store) Groups() []Group {
 
 // SetGroups replaces the configured groups and persists them.
 func (s *Store) SetGroups(groups []Group) error {
-	cleaned := cleanGroups(groups)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.groups = cleaned
-	return s.flushLocked()
+	return s.updateGroups(func([]Group) []Group { return groups })
 }
 
 // AddGroup adds a group or replaces the one with the same name (case-insensitive).
 func (s *Store) AddGroup(group Group) error {
-	s.mu.Lock()
-	groups := cloneGroups(s.groups)
-	s.mu.Unlock()
-	replaced := false
-	for i := range groups {
-		if strings.EqualFold(groups[i].Name, strings.TrimSpace(group.Name)) {
-			groups[i] = group
-			replaced = true
+	return s.updateGroups(func(groups []Group) []Group {
+		for i := range groups {
+			if strings.EqualFold(groups[i].Name, strings.TrimSpace(group.Name)) {
+				groups[i] = group
+				return groups
+			}
 		}
-	}
-	if !replaced {
-		groups = append(groups, group)
-	}
-	return s.SetGroups(groups)
+		return append(groups, group)
+	})
 }
 
 // RemoveGroup removes the group with the given name (case-insensitive).
 func (s *Store) RemoveGroup(name string) error {
-	s.mu.Lock()
-	groups := cloneGroups(s.groups)
-	s.mu.Unlock()
-	out := groups[:0]
-	for _, g := range groups {
-		if !strings.EqualFold(g.Name, strings.TrimSpace(name)) {
-			out = append(out, g)
+	return s.updateGroups(func(groups []Group) []Group {
+		out := groups[:0]
+		for _, g := range groups {
+			if !strings.EqualFold(g.Name, strings.TrimSpace(name)) {
+				out = append(out, g)
+			}
 		}
-	}
-	return s.SetGroups(out)
+		return out
+	})
+}
+
+// updateGroups applies edit and persists the result under one lock, so
+// concurrent edits cannot drop each other's changes.
+func (s *Store) updateGroups(edit func([]Group) []Group) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.groups = cleanGroups(edit(cloneGroups(s.groups)))
+	return s.flushLocked()
 }
 
 // Reset clears all usage counters but keeps the groups.
