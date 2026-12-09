@@ -103,13 +103,26 @@ export function activeCooldowns(file: AuthFileItem, now: number): ActiveCooldown
 export const needsSignIn = (file: AuthFileItem) =>
   file.recovery?.requiresSignIn === true || file.recovery?.action === 'sign_in';
 
+/** Time left on the server's credential-wide retry deadline; the server drops past deadlines. */
+function nextRetryMs(file: AuthFileItem, now: number): number | null {
+  const at = parseTimestampMs(file['next_retry_after']);
+  return Number.isFinite(at) && at > now ? at - now : null;
+}
+
+/**
+ * The server reports `unavailable` with status `error` both for an active cooldown and for
+ * persistent failures (expired token, terminal unauthorized) that have no retry deadline.
+ * Only a live cooldown timer counts as cooling; anything else unavailable is an error.
+ */
 export function statusOf(file: AuthFileItem, now: number): StatusKind {
   if (file.disabled === true || text(file.status).toLowerCase() === 'disabled') return 'disabled';
   if (needsSignIn(file)) return 'signin';
   const credentialCooldowns = activeCooldowns(file, now).filter((c) => c.scope === 'credential');
   if (file['quota_blocked'] === true || credentialCooldowns.some((c) => QUOTA_REASONS.has(c.reason))) return 'quota';
-  if (credentialCooldowns.length || file.unavailable === true) return 'cooling';
-  if (text(file.status).toLowerCase() === 'error' || readableStatusMessage(file)) return 'error';
+  if (credentialCooldowns.length || (file.unavailable === true && nextRetryMs(file, now) !== null)) return 'cooling';
+  if (file.unavailable === true || text(file.status).toLowerCase() === 'error' || readableStatusMessage(file)) {
+    return 'error';
+  }
   return 'active';
 }
 
@@ -118,7 +131,45 @@ export function credentialRetryMs(file: AuthFileItem, now: number): number | nul
   const waits = activeCooldowns(file, now)
     .filter((c) => c.scope === 'credential')
     .map((c) => c.remainingMs);
-  return waits.length ? Math.min(...waits) : null;
+  return waits.length ? Math.min(...waits) : nextRetryMs(file, now);
+}
+
+/** The id `PATCH /credentials/fields` resolves first; the file name only matches by FileName. */
+export const credentialId = (file: AuthFileItem) => text(file.id) || file.name;
+
+const baseName = (path: string) => path.split(/[\\/]/).pop() ?? '';
+export const sourcePathOf = (file: AuthFileItem) => text(file.path);
+
+/**
+ * Download, delete and field edits address a credential file by name
+ * (`<auth-dir>/<name>` for download, the whole source file for delete).
+ * Returns why that cannot target exactly this row, or null when it can.
+ * `sharedPaths` counts listed credentials per source path: a file that expands
+ * into several credentials (plugin multi-account files) is one file on disk, and
+ * the server rejects field edits on its expanded entries.
+ */
+export function fileActionBlocker(file: AuthFileItem, sharedPaths: Map<string, number>): string | null {
+  if (isRuntimeOnly(file)) return 'This credential exists only in memory and has no file.';
+  const source = text(file.source);
+  // Disk-only listings (no auth manager) carry neither source nor path: the name is the file.
+  if (!source && !sourcePathOf(file)) return null;
+  const path = sourcePathOf(file);
+  if (source !== 'file' || !path) return 'The source file is missing on disk.';
+  if (baseName(path) !== file.name) return 'The credential name does not match its source file.';
+  const siblings = (sharedPaths.get(path) ?? 1) - 1;
+  if (siblings > 0) {
+    return `Its source file also holds ${siblings} other ${siblings === 1 ? 'credential' : 'credentials'}.`;
+  }
+  return null;
+}
+
+export function countSourcePaths(files: AuthFileItem[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const f of files) {
+    const path = sourcePathOf(f);
+    if (path) counts.set(path, (counts.get(path) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function lastRefreshMs(file: AuthFileItem): number | null {

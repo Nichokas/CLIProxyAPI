@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { parse, parseDocument } from 'yaml';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { apiClient, configApi, configFileApi } from '@/services/api';
 import { useConfigStore } from '@/stores';
 import { notify } from '~/components/Toasts';
 import { errorMessage } from '~/lib/resource';
 import { lineDiff, type LineDiff } from './diff';
+import { NO_EDITS, editsReducer } from './edits';
 import {
   FIELDS,
   REQUEST_LOG_ID,
   applyOverrides,
   buildPatch,
   normalizeYaml,
+  parseConfig,
   readSetting,
   type Overrides,
   type SettingValue,
@@ -22,8 +23,14 @@ type Encoding = 'utf-8' | 'utf-16le' | 'utf-16be';
 /** The last read of config.yaml. `text` is LF-normalized, as CodeMirror edits it. */
 type Snapshot = { text: string; etag: string | null; encoding: Encoding; eol: '\n' | '\r\n' };
 
-/** `before` / `after` are the texts the diff compares. */
-export type Preview = { diff: LineDiff; before: string; after: string; serverChanged: boolean } & (
+/** `before` / `after` are the texts the diff compares. `since` is the edit revision it was built from. */
+export type Preview = {
+  diff: LineDiff;
+  before: string;
+  after: string;
+  serverChanged: boolean;
+  since: number;
+} & (
   | { view: 'settings'; overrides: Overrides; revision: number }
   | { view: 'yaml'; draft: string; snapshot: Snapshot }
 );
@@ -40,14 +47,6 @@ async function readSnapshot(): Promise<Snapshot> {
 
 const status = (error: unknown) =>
   error && typeof error === 'object' && 'status' in error ? error.status : undefined;
-
-function parseConfig(text: string): { value: unknown; error: string | null } {
-  try {
-    return { value: parse(text), error: null };
-  } catch (error) {
-    return { value: null, error: errorMessage(error) };
-  }
-}
 
 /** True when a save flips a setting that only takes effect after a server restart. */
 function needsRestart(before: string, after: string): boolean {
@@ -70,8 +69,9 @@ export function useConfigDocument(view: View) {
   const [base, setBase] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
-  const [overrides, setOverrides] = useState<Overrides>({});
+  const [{ draft, overrides, revision: editRevision }, dispatch] = useReducer(editsReducer, NO_EDITS);
+  const revisionRef = useRef(editRevision);
+  revisionRef.current = editRevision;
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const loadId = useRef(0);
@@ -81,15 +81,15 @@ export function useConfigDocument(view: View) {
   const settingsDirty = Object.keys(overrides).length > 0;
   const dirty = view === 'yaml' ? yamlDirty : settingsDirty;
 
-  const load = useCallback(async () => {
+  /** Re-read the file. Edits made after revision `since` survive it. */
+  const load = useCallback(async (since = revisionRef.current) => {
     const id = ++loadId.current;
     setLoading(true);
     try {
       const snapshot = await readSnapshot();
       if (id !== loadId.current) return;
       setBase(snapshot);
-      setDraft(snapshot.text);
-      setOverrides({});
+      dispatch({ type: 'loaded', text: snapshot.text, since });
       setLoadError(null);
     } catch (error) {
       if (id === loadId.current) setLoadError(errorMessage(error));
@@ -126,35 +126,30 @@ export function useConfigDocument(view: View) {
     [overrides, parsed]
   );
 
+  const setDraft = useCallback((text: string) => dispatch({ type: 'draft', text }), []);
+
   const setSetting = useCallback(
     (id: string, value: SettingValue) => {
       const field = FIELDS.find((f) => f.id === id)!;
-      const original = readSetting(parsed?.value, field);
-      setOverrides((current) => {
-        const next = { ...current };
-        if (value === original) delete next[id];
-        else next[id] = value;
-        return next;
-      });
+      dispatch({ type: 'setting', id, value, original: readSetting(parsed?.value, field) });
     },
     [parsed]
   );
 
   const discard = useCallback(() => {
-    if (view === 'yaml' && base) setDraft(base.text);
-    else setOverrides({});
+    dispatch({ type: 'discard', view, text: base?.text ?? '' });
   }, [base, view]);
 
   /** Read the latest file and show what Save will change. */
   const review = useCallback(async () => {
     if (!base || busy) return;
     setBusy(true);
+    const since = editRevision;
     try {
       if (view === 'yaml') {
-        const doc = parseDocument(draft);
-        const problem = doc.errors[0];
+        const problem = parseConfig(draft).error;
         if (problem) {
-          notify(`YAML error: ${problem.message.split('\n')[0]}`, 'error');
+          notify(`YAML error: ${problem.split('\n')[0]}`, 'error');
           return;
         }
         const latest = await readSnapshot();
@@ -164,6 +159,7 @@ export function useConfigDocument(view: View) {
         }
         setPreview({
           view,
+          since,
           draft,
           snapshot: latest,
           serverChanged: latest.text !== base.text,
@@ -179,12 +175,12 @@ export function useConfigDocument(view: View) {
         if (before === after) {
           notify('The server already has these values', 'info');
           setBase(latest);
-          setDraft(latest.text);
-          setOverrides({});
+          dispatch({ type: 'loaded', text: latest.text, since });
           return;
         }
         setPreview({
           view,
+          since,
           overrides,
           revision,
           serverChanged: latest.text !== base.text,
@@ -198,7 +194,7 @@ export function useConfigDocument(view: View) {
     } finally {
       setBusy(false);
     }
-  }, [base, busy, draft, overrides, view]);
+  }, [base, busy, draft, editRevision, overrides, view]);
 
   const confirmSave = useCallback(async () => {
     if (!preview || busy) return;
@@ -227,7 +223,7 @@ export function useConfigDocument(view: View) {
       setPreview(null);
       notify('Configuration saved', 'success');
       if (restart) notify('Restart the server for commercial mode to take effect', 'warning');
-      await load();
+      await load(preview.since);
       await refreshConfigStore();
     } catch (error) {
       if (preview.view === 'yaml' && status(error) === 412) {
@@ -241,9 +237,8 @@ export function useConfigDocument(view: View) {
       setPreview(null);
       if (preview.view === 'settings') {
         // Part of the patch may have landed: re-read, then keep the intended values as edits.
-        const intended = preview.overrides;
-        await load();
-        setOverrides(intended);
+        await load(preview.since);
+        dispatch({ type: 'restore', overrides: preview.overrides });
       }
     } finally {
       setBusy(false);
@@ -264,7 +259,7 @@ export function useConfigDocument(view: View) {
     yamlDirty,
     settingsDirty,
     discard,
-    reload: load,
+    reload: () => load(),
     review,
     preview,
     closePreview: () => setPreview(null),

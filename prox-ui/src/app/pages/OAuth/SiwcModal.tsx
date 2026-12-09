@@ -5,6 +5,7 @@ import { Badge, Button, Modal, Spinner, cx } from '~/components/ui';
 import { notify } from '~/components/Toasts';
 import { fmtDateTime } from '~/lib/format';
 import { createOAuthAttempts, type OAuthAttempt } from './attempts';
+import { createBindSessions, type BindSession } from './bindSessions';
 import { isSiwcCallbackValid, SIWC_CALLBACK_URL } from './callback';
 import { Alert, AuthLink, CallbackForm, FlowTitle, Note, StatusBar, Step, Steps, SuccessView } from './FlowParts';
 import s from './Flow.module.css';
@@ -54,12 +55,13 @@ function SiwcBadge({ file }: { file: AuthFileItem }) {
 
 interface Session {
   attempt: OAuthAttempt;
-  /** Server state once the start returns; cleared when the session completes or is cancelled. */
+  bind: BindSession<SiwcBindResponse>;
+  /** Server state once the start returns. */
   state: string;
-  closed: boolean;
-  done: boolean;
-  cancel: (state: string) => Promise<unknown>;
 }
+
+/** Shared by every open of the modal: a reopened modal also waits for the last cancel. */
+const bindSessions = createBindSessions();
 
 /**
  * Bind SIWC (Sign in with ChatGPT) to an existing Codex credential:
@@ -96,9 +98,8 @@ export function SiwcModal({
     const current = session.current;
     if (!current) return;
     session.current = null;
-    current.closed = true;
     current.attempt.invalidate();
-    if (current.state && !current.done) void current.cancel(current.state).catch(() => {});
+    current.bind.end();
   };
   useEffect(() => endSession, []);
 
@@ -110,27 +111,26 @@ export function SiwcModal({
       clearTimeout: (timer) => window.clearTimeout(timer),
     }).begin(selectedName);
     const api = captureSiwcBindingApi();
-    const current: Session = { attempt, state: '', closed: false, done: false, cancel: api.cancel };
+    // Starts once the previous session has returned and been cancelled on the server.
+    const bind = bindSessions.begin({ start: () => api.start(selectedName), cancel: api.cancel });
+    const current: Session = { attempt, bind, state: '' };
     session.current = current;
     setPhase('starting');
     setUrl(undefined);
     setCallback('');
     setFeedback(undefined);
-    let res: SiwcBindResponse;
+    let res: SiwcBindResponse | null;
     try {
       // Never aborted: a late response is needed to cancel the server session it created.
-      res = await api.start(selectedName);
+      res = await bind.response;
     } catch (error) {
-      if (current.closed) return;
+      if (!bind.isOpen()) return;
       const status = typeof error === 'object' && error && 'status' in error ? error.status : undefined;
       setPhase(status === 404 ? 'unsupported' : 'error');
       return;
     }
+    if (!res) return;
     current.state = res.state;
-    if (current.closed) {
-      void api.cancel(res.state).catch(() => {});
-      return;
-    }
     let validUrl = false;
     try {
       validUrl = ['https:', 'http:'].includes(new URL(res.url).protocol);
@@ -152,7 +152,7 @@ export function SiwcModal({
       (result) => {
         setPhase(result.status);
         if (result.status === 'ok') {
-          current.done = true;
+          bind.complete();
           notify('SIWC bound', 'success');
           onBound();
         }

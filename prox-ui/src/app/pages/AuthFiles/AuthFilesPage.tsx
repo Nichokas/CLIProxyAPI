@@ -22,9 +22,11 @@ import {
   activeCooldowns,
   authIndexOf,
   canManualRefresh,
+  countSourcePaths,
   credentialRetryMs,
   displayFileName,
   downloadBlob,
+  fileActionBlocker,
   fileKey,
   isRuntimeOnly,
   lastRefreshMs,
@@ -77,10 +79,13 @@ export function AuthFilesPage() {
     });
   }, [files, activeTab, query]);
 
+  const sharedPaths = useMemo(() => countSourcePaths(files), [files]);
+  const blockerOf = (f: AuthFileItem) => fileActionBlocker(f, sharedPaths);
   const isDisabled = (f: AuthFileItem) => overrides[fileKey(f)] ?? f.disabled === true;
   const activeCount = files.filter((f) => statusOf(f, now) === 'active').length;
   const attention = files.filter((f) => ['error', 'signin', 'quota'].includes(statusOf(f, now))).length;
-  const selectable = visible.filter((f) => !isRuntimeOnly(f));
+  /** Bulk delete addresses files by name, so only rows that own their file can be selected. */
+  const selectable = visible.filter((f) => blockerOf(f) === null);
   /** Only rows the user can see take part in bulk actions. */
   const selectedFiles = selectable.filter((f) => selected.has(fileKey(f)));
   const allSelected = selectable.length > 0 && selectable.every((f) => selected.has(fileKey(f)));
@@ -93,9 +98,19 @@ export function AuthFilesPage() {
       return next;
     });
 
-  const reload = async () => {
+  /**
+   * refresh() always runs a fetch that starts after this call, so once it settles the list
+   * reflects our write. Only the overrides of the write that just finished are dropped:
+   * another row's toggle may still be in flight.
+   */
+  const reload = async (keys: string[] = []) => {
     await credentials.refresh();
-    setOverrides({});
+    if (keys.length === 0) return;
+    setOverrides((prev) => {
+      const next = { ...prev };
+      for (const key of keys) delete next[key];
+      return next;
+    });
   };
 
   const toggleSelected = (key: string) =>
@@ -112,7 +127,7 @@ export function AuthFilesPage() {
     setOverrides((prev) => ({ ...prev, [key]: !enabled }));
     try {
       await authFilesApi.setStatus(file.name, !enabled, authIndexOf(file));
-      await reload();
+      await reload([key]);
     } catch (error) {
       setOverrides((prev) => {
         const next = { ...prev };
@@ -241,7 +256,7 @@ export function AuthFilesPage() {
     if (authIndexOf(file) && activeCooldowns(file, now).length) {
       actions.push({ label: 'Clear cooldown', icon: <Icon name="play" size={15} />, onSelect: () => resetCooldown(file) });
     }
-    if (!isRuntimeOnly(file)) {
+    if (blockerOf(file) === null) {
       actions.push(
         { label: 'Download', icon: <Icon name="download" size={15} />, onSelect: () => download(file) },
         { label: 'Edit note & routing', icon: <PencilIcon size={15} />, onSelect: () => setEditing(file) },
@@ -395,7 +410,7 @@ export function AuthFilesPage() {
                         onClick={() => setExpanded(isOpen ? null : key)}
                       >
                         <td className={s.colCheck} onClick={(e) => e.stopPropagation()}>
-                          {!runtime && (
+                          {blockerOf(file) === null && (
                             <Checkbox
                               checked={selected.has(key)}
                               label={`Select ${file.name}`}
@@ -453,7 +468,13 @@ export function AuthFilesPage() {
                         <tr className={s.detailRow}>
                           <td />
                           <td colSpan={7}>
-                            <Details file={file} showEmails={showEmails} now={now} message={message} />
+                            <Details
+                              file={file}
+                              showEmails={showEmails}
+                              now={now}
+                              message={message}
+                              blocker={blockerOf(file)}
+                            />
                           </td>
                         </tr>
                       )}
@@ -483,11 +504,13 @@ function Details({
   showEmails,
   now,
   message,
+  blocker,
 }: {
   file: AuthFileItem;
   showEmails: boolean;
   now: number;
   message: string;
+  blocker: string | null;
 }) {
   const cooldowns = activeCooldowns(file, now);
   const fields: [string, string][] = [
@@ -511,6 +534,12 @@ function Details({
         <div className={s.detailBlock}>
           <div className={s.detailLabel}>Status message</div>
           <div className={s.message}>{message}</div>
+        </div>
+      )}
+      {blocker && (
+        <div className={s.detailBlock}>
+          <div className={s.detailLabel}>File actions</div>
+          <div className={s.muted}>Download, edit and delete are unavailable. {blocker}</div>
         </div>
       )}
       {cooldowns.length > 0 && (

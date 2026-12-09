@@ -7,6 +7,7 @@ import { ProviderIcon } from '~/components/providers';
 import { notify } from '~/components/Toasts';
 import { Button, Dropdown, PageHeader, Spinner, cx } from '~/components/ui';
 import { maskKey, useProviderConfig } from '../Providers/model';
+import { claudeEnv, codexConfig, codexEnv } from './snippets';
 import s from './QuickStartPage.module.css';
 
 const copy = async (text: string, what: string) => {
@@ -20,18 +21,6 @@ const copy = async (text: string, what: string) => {
 
 /** Placeholder used in snippets when the server has no client keys yet. */
 const NO_KEY = '<your-api-key>';
-
-const codexConfig = (base: string) => `model_provider = "prox"
-
-[model_providers.prox]
-name = "prox"
-base_url = "${base}/v1"
-wire_api = "responses"
-supports_websockets = true
-env_key = "PROX_API_KEY"`;
-
-const claudeEnv = (base: string, key: string) => `export ANTHROPIC_BASE_URL="${base}"
-export ANTHROPIC_AUTH_TOKEN="${key}"`;
 
 export function QuickStartPage() {
   const navigate = useNavigate();
@@ -120,11 +109,7 @@ export function QuickStartPage() {
           }
         >
           <Snippet label="config.toml" text={codexConfig(base)} />
-          <Snippet
-            label="Shell"
-            text={`export PROX_API_KEY="${shown}"`}
-            copyText={`export PROX_API_KEY="${key}"`}
-          />
+          <Snippet label="Shell" text={codexEnv(shown)} copyText={codexEnv(key)} />
         </Section>
 
         <Section

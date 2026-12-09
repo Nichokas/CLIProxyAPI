@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { findSecrets } from './secrets';
+import { lineDiff } from './diff';
+import { diffMasker, findSecrets } from './secrets';
 
 test('finds inline, nested-list and list-of-map secrets, and nothing else', () => {
   const lines = [
@@ -29,4 +30,20 @@ test('finds inline, nested-list and list-of-map secrets, and nothing else', () =
   expect(lines[9].slice(found.get(9))).toBe('"abc"');
   expect(lines[14].slice(found.get(14))).toStartWith('["abc"]');
   expect(lines[15].slice(found.get(15))).toStartWith('sk-ABC');
+});
+
+test('a secret list header with an inline comment still masks its items', () => {
+  const lines = ['access:', '  api-keys: # client keys', '    - "my-private-client-key"', '  allow-remote: false'];
+  const found = findSecrets(lines);
+  expect([...found.keys()]).toEqual([2]);
+  expect(lines[2].slice(found.get(2))).toBe('"my-private-client-key"');
+});
+
+test('an unchanged diff line is masked when only the old side holds it as a secret', () => {
+  const before = 'api-keys:\n  - my-private-client-key\n';
+  const after = 'models:\n  - my-private-client-key\n';
+  const lines = lineDiff(before, after).hunks.flatMap((hunk) => hunk.lines);
+  expect(lines.find((line) => line.text.includes('my-private'))?.kind).toBe('same');
+  const shown = lines.map(diffMasker(before, after));
+  expect(shown.join('\n')).not.toContain('my-private-client-key');
 });

@@ -1,3 +1,5 @@
+import type { DiffLine } from './diff';
+
 /** Keys whose values are credentials, matched against the key or any list parent. */
 const SECRET_KEY = /(api-?keys?|secret|token|password|passwd|credential|authorization|cookie)/i;
 const KEY_LINE = /^(\s*)(-\s+)?("?[\w.-]+"?)\s*:\s*(.*)$/;
@@ -34,8 +36,9 @@ export function findSecrets(lines: readonly string[]): Map<number, number> {
     if (key) {
       const [, , dash = '', name, value] = key;
       if (!SECRET_KEY.test(name)) return;
-      if (!value) secretParent = indent + dash.length;
-      else if (!value.startsWith('#')) found.set(index, Math.min(text.length - value.length, found.get(index) ?? Infinity));
+      // A comment-only value is empty: the secret sits in the nested list below.
+      if (!value || value.startsWith('#')) secretParent = indent + dash.length;
+      else found.set(index, Math.min(text.length - value.length, found.get(index) ?? Infinity));
       return;
     }
     const item = ITEM_LINE.exec(text);
@@ -44,4 +47,17 @@ export function findSecrets(lines: readonly string[]): Map<number, number> {
     }
   });
   return found;
+}
+
+/** Masks a diff line when either side marks it secret; unchanged lines can be secret only in the old text. */
+export function diffMasker(before: string, after: string): (line: DiffLine) => string {
+  const old = findSecrets(before.split('\n'));
+  const next = findSecrets(after.split('\n'));
+  return (line) => {
+    const columns = [
+      line.oldNo === undefined ? undefined : old.get(line.oldNo - 1),
+      line.newNo === undefined ? undefined : next.get(line.newNo - 1),
+    ].filter((column) => column !== undefined);
+    return columns.length ? `${line.text.slice(0, Math.min(...columns))}••••••••` : line.text;
+  };
 }

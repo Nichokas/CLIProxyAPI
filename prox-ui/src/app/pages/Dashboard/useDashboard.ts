@@ -14,12 +14,18 @@ import { createResource } from '~/lib/resource';
 /** The backend keeps 20 buckets of 10 minutes per credential. */
 export const BUCKET_MINUTES = 10;
 
-/** Older servers have no usage endpoint; treat that as "no API-key traffic". */
+/** Only a server without the usage route (404/405) means "no API-key traffic"; other failures surface. */
+const isUnsupportedRoute = (error: unknown) => {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 404 || status === 405;
+};
+
 const useApiKeyUsage = createResource<ApiKeyUsageResponse>(async () => {
   try {
     return await apiKeyUsageApi.getUsage();
-  } catch {
-    return {};
+  } catch (error) {
+    if (isUnsupportedRoute(error)) return {};
+    throw error;
   }
 });
 
@@ -134,6 +140,7 @@ export function useDashboard() {
   return {
     files,
     filesError: credentials.error,
+    usageError: usage.error,
     loading: credentials.loading || usage.loading,
     traffic,
     keyCounts,

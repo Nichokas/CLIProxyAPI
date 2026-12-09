@@ -10,12 +10,16 @@ import {
 import { notify } from '~/components/Toasts';
 import { Button, Input, Modal, Spinner } from '~/components/ui';
 import { errorMessage } from '~/lib/resource';
-import { noteOf } from './model';
+import { credentialId, noteOf } from './model';
 import s from './AuthFilesPage.module.css';
 
 const INTEGER = /^[+-]?\d+$/;
 
-/** Edits the note, routing priority and weight through PATCH /credentials/fields. */
+/**
+ * Edits the note, routing priority and weight through PATCH /credentials/fields.
+ * That endpoint takes no auth_index; its `name` is matched against the credential id
+ * first, so sending the id targets this exact credential.
+ */
 export function EditModal({
   file,
   title,
@@ -51,7 +55,7 @@ export function EditModal({
     if (nextWeight !== originalWeight) patch.weight = nextWeight ?? null;
     setSaving(true);
     try {
-      await authFilesApi.patchFields(file.name, patch);
+      await authFilesApi.patchFields(credentialId(file), patch);
       notify('Saved', 'success');
       onSaved();
       onClose();

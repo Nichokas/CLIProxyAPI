@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Icon } from '~/components/Icon';
 import { Button, Modal, Spinner, cx } from '~/components/ui';
 import type { DiffLine } from './diff';
-import { findSecrets } from './secrets';
+import { diffMasker } from './secrets';
 import type { Preview } from './useConfigDocument';
 import s from './ConfigPage.module.css';
 
@@ -10,16 +10,10 @@ const SIGN = { same: ' ', add: '+', del: '-' } as const;
 
 /** Hidden secrets are replaced, not blurred, so they never reach the DOM. */
 function useMask(preview: Preview, showSecrets: boolean) {
-  return useMemo(() => {
-    if (showSecrets) return (line: DiffLine) => line.text;
-    const before = findSecrets(preview.before.split('\n'));
-    const after = findSecrets(preview.after.split('\n'));
-    return (line: DiffLine) => {
-      const column =
-        line.kind === 'del' ? before.get(line.oldNo! - 1) : after.get(line.newNo! - 1);
-      return column === undefined ? line.text : `${line.text.slice(0, column)}••••••••`;
-    };
-  }, [preview, showSecrets]);
+  return useMemo(
+    () => (showSecrets ? (line: DiffLine) => line.text : diffMasker(preview.before, preview.after)),
+    [preview, showSecrets]
+  );
 }
 
 export function DiffModal({

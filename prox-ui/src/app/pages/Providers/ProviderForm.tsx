@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Icon } from '~/components/Icon';
 import { ProviderIcon } from '~/components/providers';
 import { notify } from '~/components/Toasts';
@@ -31,6 +31,8 @@ export function ProviderForm({
 }) {
   const [draft, setDraft] = useState<Draft>(() => (row ? draftFromRow(row) : emptyDraft(initialFamily)));
   const [saving, setSaving] = useState(false);
+  // Enter and the Save button can both fire before a re-render shows `saving`; one save at a time.
+  const savingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [showKeys, setShowKeys] = useState(false);
   const info = familyInfo(draft.family);
@@ -38,9 +40,11 @@ export function ProviderForm({
   const patch = (next: Partial<Draft>) => setDraft((d) => ({ ...d, ...next }));
 
   const submit = async () => {
+    if (savingRef.current) return;
     const problem = validate(draft);
     if (problem) return setError(problem);
     setError(null);
+    savingRef.current = true;
     setSaving(true);
     try {
       await saveDraft(draft, row);
@@ -49,6 +53,7 @@ export function ProviderForm({
     } catch (e) {
       setError(errorMessage(e));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -275,7 +280,7 @@ export function ProviderForm({
           </div>
           <Switch label="Enabled" checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
         </div>
-        <button type="submit" hidden />
+        <button type="submit" hidden disabled={saving} />
       </form>
     </Modal>
   );

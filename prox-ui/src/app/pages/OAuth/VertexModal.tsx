@@ -14,6 +14,8 @@ interface ImportResult {
   authFile?: string;
 }
 
+const DEFAULT_REGION = 'global';
+
 /** Vertex AI: upload a Google Cloud service-account key JSON (`POST /oauth/import?provider=vertex`). */
 export function VertexModal({
   onClose,
@@ -54,7 +56,9 @@ export function VertexModal({
     setLoading(true);
     setError('');
     try {
-      const res = await vertexApi.importCredential(file, location.trim() || undefined);
+      // The upload endpoint falls back to us-central1, unlike the CLI importer and the
+      // Vertex executor, which use global. Send the default so the hint below is true.
+      const res = await vertexApi.importCredential(file, location.trim() || DEFAULT_REGION);
       setResult({
         projectId: res.project_id,
         email: res.email,
@@ -151,10 +155,10 @@ export function VertexModal({
             <Input
               value={location}
               onChange={(event) => setLocation(event.target.value)}
-              placeholder="global"
+              placeholder={DEFAULT_REGION}
               spellCheck={false}
             />
-            <span className={s.hint}>Leave empty to use the default region, global.</span>
+            <span className={s.hint}>Leave empty to use the default region, {DEFAULT_REGION}.</span>
           </label>
           {error && <Alert>{error}</Alert>}
           <div>

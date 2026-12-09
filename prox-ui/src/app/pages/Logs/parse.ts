@@ -15,7 +15,8 @@ export interface LogLine {
 const TIMESTAMP = /^\[?(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})(?:\.\d+)?\]?\s*/;
 const REQUEST_ID = /^\[(?:[a-f0-9]{8}|-{8})\]\s*/i;
 const SOURCE = /^\[([^\]\s]+\.go:\d+)\]\s*/;
-const LEVEL = /^\[?(trace|debug|info|warn|warning|error|fatal|panic)\s*\]?\s*/i;
+// Longer names first, and the name must end at a word boundary: `[warning]` is not `[warn` + `ing]`.
+const LEVEL = /^\[?(warning|trace|debug|info|warn|error|fatal|panic)\b\s*\]?\s*/i;
 
 const LEVELS: Record<string, LogLevel> = {
   trace: 'debug',

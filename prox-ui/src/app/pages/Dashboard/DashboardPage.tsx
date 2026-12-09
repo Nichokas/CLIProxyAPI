@@ -52,6 +52,11 @@ export function DashboardPage() {
       />
 
       {data.filesError && <div className={s.error}>Could not load credentials: {data.filesError}</div>}
+      {data.usageError && (
+        <div className={s.error}>
+          Could not load API-key usage: {data.usageError}. Request counts below may be incomplete.
+        </div>
+      )}
 
       <StatTiles files={files} attention={attention} traffic={data.traffic} keyCounts={data.keyCounts} modelCount={data.modelCount} />
 

@@ -1,4 +1,4 @@
-import { parseDocument } from 'yaml';
+import { parseAllDocuments, parseDocument } from 'yaml';
 
 export type SettingValue = boolean | string | number;
 
@@ -221,18 +221,41 @@ export function buildPatch(overrides: Overrides): Record<string, unknown> {
 
 const YAML_OUTPUT = { lineWidth: 0 } as const;
 
-/** Re-serialize through the yaml library so the preview only shows value changes. */
+/**
+ * config.yaml may be a multi-document stream. The server reads settings from the
+ * first document, validates the rest and keeps them byte-for-byte.
+ */
+function splitStream(text: string) {
+  const [first] = parseAllDocuments(text);
+  if (!first) return { first: parseDocument(text), rest: '' };
+  return { first, rest: text.slice(first.range[2]) };
+}
+
+/** Validates the whole stream and returns the first document as plain data. */
+export function parseConfig(text: string): { value: unknown; error: string | null } {
+  try {
+    const docs = parseAllDocuments(text);
+    const problem = docs.flatMap((doc) => doc.errors)[0];
+    if (problem) return { value: null, error: problem.message };
+    return { value: docs[0]?.toJS() ?? null, error: null };
+  } catch (error) {
+    return { value: null, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Re-serialize the first document so the preview only shows value changes. */
 export function normalizeYaml(text: string): string {
-  return parseDocument(text).toString(YAML_OUTPUT);
+  const { first, rest } = splitStream(text);
+  return first.toString(YAML_OUTPUT) + rest;
 }
 
 /** What config.yaml will look like once the overrides are applied, for the preview. */
 export function applyOverrides(text: string, overrides: Overrides): string {
-  const doc = parseDocument(text);
+  const { first, rest } = splitStream(text);
   for (const field of FIELDS) {
-    if (field.id in overrides) doc.setIn(field.path, overrides[field.id]);
+    if (field.id in overrides) first.setIn(field.path, overrides[field.id]);
   }
-  return doc.toString(YAML_OUTPUT);
+  return first.toString(YAML_OUTPUT) + rest;
 }
 
 export function matchesSearch(field: SettingField, query: string): boolean {
