@@ -53,6 +53,12 @@ func (s *Server) registerManagementV8Routes() {
 	v8.GET("/observability/logs/requests/:id", s.mgmt.GetRequestLogByID)
 	v8.GET("/observability/usage/api-keys", s.mgmt.GetAPIKeyUsage)
 	v8.GET("/observability/usage/queue", s.mgmt.GetUsageQueue)
+	v8.GET("/observability/usage/models", s.mgmt.GetModelUsage)
+	v8.DELETE("/observability/usage/models", s.mgmt.ResetModelUsage)
+	v8.GET("/observability/usage/models/groups", s.mgmt.GetModelUsageGroups)
+	v8.PUT("/observability/usage/models/groups", s.mgmt.PutModelUsageGroups)
+	v8.POST("/observability/usage/models/groups", s.mgmt.PostModelUsageGroup)
+	v8.DELETE("/observability/usage/models/groups", s.mgmt.DeleteModelUsageGroup)
 	v8.GET("/observability/requests/in-flight", s.mgmt.GetInFlightRequests)
 
 	v8.GET("/credentials", s.mgmt.ListAuthFiles)
