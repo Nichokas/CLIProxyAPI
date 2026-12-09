@@ -69,10 +69,12 @@ export const buildModelUsageSuggestions = (
   limit = 12
 ): ModelUsageSuggestion[] => {
   const patterns = groups.flatMap((group) => group.patterns);
+  // Adding a group replaces one with the same name, so never suggest an existing name.
+  const names = new Set(groups.map((group) => group.name.trim().toLowerCase()));
   const byName = new Map<string, ModelUsageSuggestion>();
   for (const model of models) {
     const name = normalizeModelId(model.model);
-    if (!name || patterns.some((pattern) => matchesPattern(pattern, name))) continue;
+    if (!name || names.has(name) || patterns.some((pattern) => matchesPattern(pattern, name))) continue;
     const entry = byName.get(name) ?? { name, providers: [], totalTokens: 0, requests: 0 };
     if (!entry.providers.includes(model.provider)) entry.providers.push(model.provider);
     entry.totalTokens += model.totalTokens;

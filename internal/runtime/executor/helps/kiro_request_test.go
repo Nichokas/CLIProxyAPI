@@ -202,3 +202,16 @@ func TestKiroModelRequestFields(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildKiroPayloadFailsToolUseInterruptedByTextTurn(t *testing.T) {
+	root := buildKiroTest(t, `{"messages":[
+		{"role":"user","content":"go"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"bash","input":{"cmd":"ls"}}]},
+		{"role":"user","content":"stop, do something else"},
+		{"role":"assistant","content":"ok"},
+		{"role":"user","content":"thanks"}
+	]}`, KiroRequestOptions{})
+	interrupted := root.Get("conversationState.history.2.userInputMessage")
+	assertKiroString(t, interrupted, "userInputMessageContext.toolResults.0.toolUseId", "t1")
+	assertKiroString(t, interrupted, "userInputMessageContext.toolResults.0.status", "error")
+}

@@ -290,6 +290,18 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.logs, cmd = a.logs.Update(msg)
 	}
 
+	// Deliver Model Usage responses even after the user left the tab.
+	if a.activeTab != tabModelUsage {
+		switch msg.(type) {
+		case modelUsageDataMsg, modelUsageActionMsg:
+			var usageCmd tea.Cmd
+			a.usage, usageCmd = a.usage.Update(msg)
+			if usageCmd != nil {
+				cmd = usageCmd
+			}
+		}
+	}
+
 	// Keep logs polling alive even when logs tab is not active.
 	if a.logsEnabled && a.activeTab != tabLogs {
 		switch msg.(type) {

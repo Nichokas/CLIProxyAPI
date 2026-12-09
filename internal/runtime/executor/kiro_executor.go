@@ -100,7 +100,13 @@ func (e *KiroExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*c
 	if err != nil {
 		var rejected *kiroauth.RefreshError
 		if errors.As(err, &rejected) && rejected.StatusCode >= 400 && rejected.StatusCode < 500 {
-			return nil, statusErr{code: http.StatusUnauthorized, msg: err.Error(), cause: err}
+			code := http.StatusUnauthorized
+			// Throttled or timed-out refreshes are transient; keep their status so the
+			// credential is retried instead of being marked as rejected.
+			if rejected.StatusCode == http.StatusTooManyRequests || rejected.StatusCode == http.StatusRequestTimeout {
+				code = rejected.StatusCode
+			}
+			return nil, statusErr{code: code, msg: err.Error(), cause: err}
 		}
 		return nil, fmt.Errorf("kiro executor: %w", err)
 	}

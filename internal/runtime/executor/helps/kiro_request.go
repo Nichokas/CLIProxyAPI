@@ -394,10 +394,12 @@ func normalizeKiroConversation(msgs []kiroMessage) []kiroMessage {
 			out = append(out, msg)
 			continue
 		}
-		var results []kiroToolResult
+		var given []kiroToolResult
 		if msg.User.Context != nil {
-			results = matchKiroToolResults(msg.User.Context.ToolResults, pending)
+			given = msg.User.Context.ToolResults
 		}
+		// Match even without results so unanswered tool uses get failure results.
+		results := matchKiroToolResults(given, pending)
 		pending = pending[:0]
 		if len(results) > 0 {
 			msg.User.Context = &kiroUserContext{ToolResults: results}

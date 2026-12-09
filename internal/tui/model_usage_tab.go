@@ -83,6 +83,13 @@ func (m modelUsageTabModel) Update(msg tea.Msg) (modelUsageTabModel, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
+	if m.adding {
+		// Paste and cursor blink arrive as non-key messages.
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		m.refreshView()
+		return m, cmd
+	}
 	var cmd tea.Cmd
 	m.viewport, cmd = m.viewport.Update(msg)
 	return m, cmd

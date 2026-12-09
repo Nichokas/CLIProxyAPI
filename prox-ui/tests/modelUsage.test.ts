@@ -104,4 +104,10 @@ describe('model usage helpers', () => {
       { name: 'claude-opus-5-5', providers: ['kiro', 'devin'], totalTokens: 150, requests: 2 },
     ]);
   });
+
+  test('never suggests an existing group name, so quick add cannot overwrite its patterns', () => {
+    const models = normalizeModelUsageSnapshot({ models: [{ provider: 'codex', model: 'gpt-5', ...totals() }] }).models;
+    const groups = normalizeModelUsageSnapshot({ groups: [{ name: 'gpt-5', patterns: ['azure-gpt-5'] }] }).groups;
+    expect(buildModelUsageSuggestions(models, groups)).toEqual([]);
+  });
 });

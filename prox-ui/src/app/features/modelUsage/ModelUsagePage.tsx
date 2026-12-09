@@ -148,7 +148,12 @@ export function ModelUsagePage() {
         Claude Code, and Devin.
       </p>
 
-      {usage.error && !snapshot && <div className={s.error}>Could not load model usage: {usage.error}</div>}
+      {usage.error && (
+        <div className={s.error}>
+          {snapshot ? 'Could not refresh model usage; showing the last loaded numbers' : 'Could not load model usage'}:{' '}
+          {usage.error}
+        </div>
+      )}
       {!snapshot ? (
         !usage.error && (
           <div className={s.card}>

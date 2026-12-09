@@ -636,6 +636,11 @@ func run() (exitStatus int) {
 	if errLoadUsage := modelusage.Default().Load(filepath.Join(cfg.AuthDir, ".model-usage.dat")); errLoadUsage != nil {
 		log.Warnf("failed to load model usage state: %v", errLoadUsage)
 	}
+	defer func() {
+		if errFlush := modelusage.Default().Flush(); errFlush != nil {
+			log.Warnf("failed to save model usage state: %v", errFlush)
+		}
+	}()
 	githubauth.SetToken(cfg.GitHubToken)
 	managementasset.SetCurrentConfig(cfg)
 
