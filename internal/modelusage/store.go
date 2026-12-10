@@ -105,6 +105,12 @@ type Store struct {
 	groups []Group
 	models map[modelKey]Totals
 	timer  *time.Timer
+	// dirty marks counters not yet on disk, so a process that recorded
+	// nothing (a one-shot CLI command) never rewrites the file on exit.
+	dirty bool
+	// closed is set by Close; records that arrive later are written at once
+	// because the process is exiting and no timer would fire.
+	closed bool
 }
 
 // NewStore returns an empty in-memory store.
@@ -258,16 +264,24 @@ func (s *Store) RemoveGroup(name string) error {
 func (s *Store) updateGroups(edit func([]Group) []Group) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.groups = cleanGroups(edit(cloneGroups(s.groups)))
-	return s.flushLocked()
+	next := cleanGroups(edit(cloneGroups(s.groups)))
+	if err := s.writeLocked(next, s.models); err != nil {
+		return err
+	}
+	s.groups = next
+	return nil
 }
 
 // Reset clears all usage counters but keeps the groups.
 func (s *Store) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.models = make(map[modelKey]Totals)
-	return s.flushLocked()
+	next := make(map[modelKey]Totals)
+	if err := s.writeLocked(s.groups, next); err != nil {
+		return err
+	}
+	s.models = next
+	return nil
 }
 
 // Snapshot merges counters per group.
@@ -409,6 +423,13 @@ func cloneGroups(groups []Group) []Group {
 }
 
 func (s *Store) scheduleFlushLocked() {
+	s.dirty = true
+	if s.closed {
+		if errFlush := s.flushLocked(); errFlush != nil {
+			log.Warnf("model usage: failed to persist usage: %v", errFlush)
+		}
+		return
+	}
 	if s.path == "" || s.timer != nil {
 		return
 	}
@@ -422,19 +443,41 @@ func (s *Store) scheduleFlushLocked() {
 	})
 }
 
-// Flush writes the store to disk immediately.
+// Flush writes pending counters to disk immediately.
 func (s *Store) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.flushLocked()
 }
 
+// Close flushes pending counters and writes any later record immediately.
+// Call it on shutdown, when the delayed flush timer may never fire.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	return s.flushLocked()
+}
+
 func (s *Store) flushLocked() error {
+	if !s.dirty {
+		return nil
+	}
+	return s.writeLocked(s.groups, s.models)
+}
+
+// writeLocked persists the given state; callers commit it to the store only
+// after the write succeeds, so a failed edit leaves both disk and memory unchanged.
+func (s *Store) writeLocked(groups []Group, models map[modelKey]Totals) error {
 	if s.path == "" {
 		return nil
 	}
-	p := persisted{Groups: s.groups, Models: make([]ModelTotals, 0, len(s.models))}
-	for k, t := range s.models {
+	p := persisted{Groups: groups, Models: make([]ModelTotals, 0, len(models))}
+	for k, t := range models {
 		p.Models = append(p.Models, ModelTotals{Provider: k.Provider, Model: k.Model, Totals: t})
 	}
 	data, errMarshal := json.MarshalIndent(p, "", "  ")
@@ -448,5 +491,11 @@ func (s *Store) flushLocked() error {
 	if errWrite := os.WriteFile(tmp, data, 0o600); errWrite != nil {
 		return errWrite
 	}
-	return os.Rename(tmp, s.path)
+	if errRename := os.Rename(tmp, s.path); errRename != nil {
+		return errRename
+	}
+	// Only a write of the live counters clears dirty; a group edit or reset
+	// writes them too (or replaces them), so pending records are on disk.
+	s.dirty = false
+	return nil
 }

@@ -279,6 +279,12 @@ func (c *KiroClaudeConverter) closeBlock() [][]byte {
 	return append(out, c.blockStop())
 }
 
+// UnfinishedToolUse reports a tool call whose stop marker never arrived and
+// that was not cut off by the token limit: the stream ended mid-arguments.
+func (c *KiroClaudeConverter) UnfinishedToolUse() bool {
+	return c.open == kiroBlockToolUse && c.stopReason != "max_tokens"
+}
+
 // Finish closes the message. estimateOutput counts output tokens when Kiro reported none.
 func (c *KiroClaudeConverter) Finish(estimateOutput func(string) int64) [][]byte {
 	out := c.closeBlock()

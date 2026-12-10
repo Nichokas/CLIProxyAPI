@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
@@ -137,5 +138,46 @@ func TestHandleUsagePrefersCanonicalBreakdown(t *testing.T) {
 	got := s.Snapshot().Models[0].Totals
 	if got.InputTokens != 100 || got.OutputTokens != 5 || got.TotalTokens != 105 || got.CachedTokens != 90 {
 		t.Fatalf("totals = %+v, want input 100, output 5, total 105, cached 90", got)
+	}
+}
+
+func TestFailedGroupEditLeavesStateUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore()
+	blocker := filepath.Join(dir, "sub")
+	if err := s.Load(filepath.Join(blocker, "usage.dat")); err != nil {
+		t.Fatal(err)
+	}
+	// The parent "directory" becomes a file, so every write fails.
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddGroup(Group{Name: "Claude Opus 5.5"}); err == nil {
+		t.Fatal("AddGroup succeeded with an unwritable path")
+	}
+	if groups := s.Groups(); len(groups) != 0 {
+		t.Fatalf("failed AddGroup still changed groups: %+v", groups)
+	}
+}
+
+func TestFlushWithoutNewRecordsDoesNotRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.dat")
+	if err := os.WriteFile(path, []byte(`{"groups":[{"name":"From server"}],"models":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cli := NewStore()
+	if err := cli.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	// A live server sharing the auth dir updates the file meanwhile.
+	if err := os.WriteFile(path, []byte(`{"groups":[{"name":"Newer"}],"models":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "Newer") {
+		t.Fatalf("one-shot exit overwrote newer state: %s", data)
 	}
 }

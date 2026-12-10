@@ -165,6 +165,11 @@ func BuildKiroPayload(claudeBody []byte, opts KiroRequestOptions) ([]byte, error
 	if len(tools) == 0 {
 		tools = kiroPlaceholderTools(msgs)
 	}
+	// Kiro has no tool_choice; "none" is honored by declaring no tools.
+	// History that holds tool calls still needs its placeholders.
+	if root.Get("tool_choice.type").String() == "none" {
+		tools = kiroPlaceholderTools(msgs)
+	}
 	if len(tools) > 0 {
 		if current.User.Context == nil {
 			current.User.Context = &kiroUserContext{}

@@ -93,7 +93,8 @@ func (e *KiroExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*c
 		return nil, err
 	}
 	result, err, _ := kiroRefreshGroup.Do(tok.RefreshToken, func() (any, error) {
-		refreshCtx, cancel := context.WithTimeout(ctx, kiroRefreshTimeout)
+		// Other callers share this refresh, so one caller's cancellation must not fail it.
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kiroRefreshTimeout)
 		defer cancel()
 		return kiroauth.Refresh(refreshCtx, helps.NewProxyAwareHTTPClient(refreshCtx, e.cfg, auth, kiroRefreshTimeout), tok)
 	})
@@ -330,6 +331,9 @@ func kiroStatusErr(status int, upstream *helps.KiroUpstreamError, retryAfter str
 	return out
 }
 
+// errKiroToolCutOff is a stream that ended inside a tool call's arguments.
+var errKiroToolCutOff = statusErr{code: http.StatusBadGateway, msg: "kiro stream ended inside a tool call", streamTruncated: true}
+
 func kiroStreamErr(err error) error {
 	var upstream *helps.KiroUpstreamError
 	if errors.As(err, &upstream) {
@@ -402,6 +406,9 @@ func (e *KiroExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
 		if _, errEvent := conv.Handle(ev); errEvent != nil {
 			return resp, kiroStreamErr(errEvent)
 		}
+	}
+	if conv.UnfinishedToolUse() {
+		return resp, errKiroToolCutOff
 	}
 	conv.Finish(kiroOutputEstimator(p.baseModel))
 	message, err := conv.Message()
@@ -508,6 +515,10 @@ func (e *KiroExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 				reporter.PublishFailure(ctx, ctx.Err())
 				return
 			}
+		}
+		if conv.UnfinishedToolUse() {
+			fail(errKiroToolCutOff)
+			return
 		}
 		if !start() || !emit(conv.Finish(kiroOutputEstimator(p.baseModel))) {
 			reporter.PublishFailure(ctx, ctx.Err())

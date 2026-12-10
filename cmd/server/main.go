@@ -637,7 +637,7 @@ func run() (exitStatus int) {
 		log.Warnf("failed to load model usage state: %v", errLoadUsage)
 	}
 	defer func() {
-		if errFlush := modelusage.Default().Flush(); errFlush != nil {
+		if errFlush := modelusage.Default().Close(); errFlush != nil {
 			log.Warnf("failed to save model usage state: %v", errFlush)
 		}
 	}()

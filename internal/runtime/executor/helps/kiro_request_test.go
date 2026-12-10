@@ -226,3 +226,14 @@ func TestBuildKiroPayloadKeepsClientFunctionNamedWebSearch(t *testing.T) {
 		t.Fatalf("client function web_search was dropped: %s", root.Raw)
 	}
 }
+
+func TestBuildKiroPayloadToolChoiceNoneDeclaresNoTools(t *testing.T) {
+	root := buildKiroTest(t, `{
+		"tool_choice":{"type":"none"},
+		"tools":[{"name":"read_file","input_schema":{"type":"object"}}],
+		"messages":[{"role":"user","content":"just talk"}]
+	}`, KiroRequestOptions{})
+	if strings.Contains(root.Raw, `"read_file"`) {
+		t.Fatalf("tool_choice none still declared tools: %s", root.Raw)
+	}
+}

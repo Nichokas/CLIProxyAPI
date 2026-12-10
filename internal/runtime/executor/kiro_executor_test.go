@@ -281,3 +281,28 @@ func TestKiroRuntimeURLBuilderIDUsesCodeWhisperer(t *testing.T) {
 		t.Fatalf("profiled URL = %q", got)
 	}
 }
+
+func TestKiroExecutorToolCallCutOffIsAnError(t *testing.T) {
+	server, _ := newKiroTestServer(t, func(_ int, w http.ResponseWriter) {
+		_, _ = w.Write(kiroTestFrame("toolUseEvent", `{"toolUseId":"tu1","name":"read_file","input":"{\"pa"}`))
+	})
+	auth := newKiroTestAuth(server.URL, "social")
+	req := cliproxyexecutor.Request{Model: "claude-sonnet-5", Payload: []byte(kiroTestClaudeRequest)}
+	var se statusErr
+	if _, err := NewKiroExecutor(&config.Config{}).Execute(context.Background(), auth, req, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude}); !errors.As(err, &se) || se.StatusCode() != http.StatusBadGateway {
+		t.Fatalf("non-stream error = %v, want 502", err)
+	}
+	result, err := NewKiroExecutor(&config.Config{}).ExecuteStream(context.Background(), auth, req, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Stream: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamErr error
+	for chunk := range result.Chunks {
+		if chunk.Err != nil {
+			streamErr = chunk.Err
+		}
+	}
+	if !errors.As(streamErr, &se) || se.StatusCode() != http.StatusBadGateway {
+		t.Fatalf("stream error = %v, want 502", streamErr)
+	}
+}
