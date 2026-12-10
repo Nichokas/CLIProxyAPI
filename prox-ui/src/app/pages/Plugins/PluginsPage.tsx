@@ -198,6 +198,8 @@ function StoreView() {
         try {
           const result = await pluginStoreApi.install(entry.id, {
             sourceId: entry.sourceId,
+            // Install the version the confirmation named, not whatever is newest by then.
+            ...(entry.version ? { version: entry.version } : {}),
           });
           notify(`${storeTitle(entry)} ${update ? 'updated' : 'installed'}`, 'success');
           if (result.restartRequired) notify('Restart the server to load the new version', 'warning');

@@ -413,7 +413,7 @@ export function AuthFilesPage() {
                           {blockerOf(file) === null && (
                             <Checkbox
                               checked={selected.has(key)}
-                              label={`Select ${file.name}`}
+                              label={`Select ${displayFileName(file, showEmails)}`}
                               onChange={() => toggleSelected(key)}
                             />
                           )}
@@ -455,13 +455,13 @@ export function AuthFilesPage() {
                             <Switch
                               checked={!disabled}
                               disabled={pending.has(key)}
-                              label={`${disabled ? 'Enable' : 'Disable'} ${file.name}`}
+                              label={`${disabled ? 'Enable' : 'Disable'} ${displayFileName(file, showEmails)}`}
                               onChange={(on) => setEnabled(file, on)}
                             />
                           )}
                         </td>
                         <td className={s.colMore} onClick={(e) => e.stopPropagation()}>
-                          {actions.length > 0 && <RowMenu actions={actions} label={`Actions for ${file.name}`} />}
+                          {actions.length > 0 && <RowMenu actions={actions} label={`Actions for ${displayFileName(file, showEmails)}`} />}
                         </td>
                       </tr>
                       {isOpen && (
