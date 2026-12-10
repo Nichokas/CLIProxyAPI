@@ -151,7 +151,8 @@
 }
 
 .topbarBrand,
-.tabbar {
+.tabbar,
+.sheetScrim {
   display: none;
 }
 .topbarActions {
@@ -231,6 +232,7 @@
   }
 
   .sheetScrim {
+    display: block;
     position: fixed;
     z-index: 40;
     inset: 0;
