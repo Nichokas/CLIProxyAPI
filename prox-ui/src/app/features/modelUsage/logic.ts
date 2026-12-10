@@ -1,25 +1,10 @@
-import type { ModelUsageGroup, ModelUsageModelTotals } from './api';
+import type { Lane, QuotaEntry } from '../quota/useQuota';
 
-/** Provider keys whose raw name does not say which product serves them. */
-const PROVIDER_LABELS: Record<string, string> = {
-  claude: 'claude (Claude Code)',
-};
-
-export const formatModelUsageProvider = (provider: string): string =>
-  PROVIDER_LABELS[provider.toLowerCase()] ?? provider;
-
-const lastUsedFormat = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
-  day: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-
-/** "Dec 9, 08:00 PM", or "—" when the model was never used. */
-export const formatLastUsed = (value: string | null): string => {
-  const ms = value ? Date.parse(value) : NaN;
-  return Number.isFinite(ms) ? lastUsedFormat.format(ms) : '—';
-};
+/** A user-defined model, stored server-side. Empty `models` matches by name. */
+export interface ModelGroup {
+  name: string;
+  models: string[];
+}
 
 /** Splits the "patterns" field on commas and newlines, trimming and de-duplicating. */
 export const parseModelPatterns = (text: string): string[] => {
@@ -48,40 +33,116 @@ export const normalizeModelId = (model: string): string => {
   return dashed.endsWith('-thinking') ? dashed.slice(0, -'-thinking'.length) : dashed;
 };
 
+/** Mirrors the backend's groupPatterns: normalized patterns, the name when none are set. */
+export const groupPatterns = (group: ModelGroup): string[] =>
+  (group.models.length > 0 ? group.models : [group.name]).flatMap((raw) => {
+    const trimmed = raw.trim();
+    const wildcard = trimmed.endsWith('*');
+    const normalized = normalizeModelId(wildcard ? trimmed.slice(0, -1) : trimmed);
+    if (!normalized) return [];
+    return [wildcard ? `${normalized}*` : normalized];
+  });
+
 const matchesPattern = (pattern: string, normalized: string): boolean =>
   pattern.endsWith('*') ? normalized.startsWith(pattern.slice(0, -1)) : normalized === pattern;
 
-export interface ModelUsageSuggestion {
-  /** Normalized model id; adding it as a group name with no patterns matches it by name. */
-  name: string;
-  providers: string[];
-  totalTokens: number;
-  requests: number;
+/** Whether a provider model id belongs to a group with these (normalized) patterns. */
+export const matchesGroup = (patterns: readonly string[], modelId: string): boolean => {
+  const normalized = normalizeModelId(modelId);
+  return normalized !== '' && patterns.some((pattern) => matchesPattern(pattern, normalized));
+};
+
+/** Words in a quota group label that name no model family or variant. */
+const LABEL_FILLER = new Set(['models', 'model', 'quota', 'group']);
+
+/**
+ * Whether an Antigravity quota group ("Claude", "Gemini 3 Pro", "Claude / GPT-OSS") covers a
+ * model id: the label's first word is the model's family, and every further word ("Pro",
+ * "Flash", "3") appears in the model id. "/", "+", "&", "," and "and" separate alternatives.
+ */
+export function laneGroupCovers(groupName: string, modelId: string): boolean {
+  const model = normalizeModelId(modelId).split('-');
+  return groupName.split(/[/+&,]|\band\b/i).some((alternative) => {
+    const words = normalizeModelId(alternative)
+      .split('-')
+      .filter((word) => word && !LABEL_FILLER.has(word));
+    return words.length > 0 && words[0] === model[0] && words.every((word) => model.includes(word));
+  });
+}
+
+export interface GroupMember {
+  entry: QuotaEntry;
+  /** The entry's lanes that limit this model; empty while the entry is not loaded. */
+  lanes: Lane[];
 }
 
 /**
- * Builds quick-add suggestions from the seen model ids: one per normalized id that no existing
- * group covers, most-used first.
+ * The quota accounts that can serve a group's model. A credential belongs when any model it
+ * serves matches the group; of its lanes, those with a quota group name (Antigravity) count only
+ * when that group covers one of the matching models. Entries still loading or failed are kept
+ * without lanes so the page can show their state.
  */
-export const buildModelUsageSuggestions = (
-  models: readonly ModelUsageModelTotals[],
-  groups: readonly ModelUsageGroup[],
+export function selectGroupMembers(
+  entries: readonly QuotaEntry[],
+  servedByFile: Readonly<Record<string, readonly string[] | undefined>>,
+  group: ModelGroup
+): GroupMember[] {
+  const patterns = groupPatterns(group);
+  const members: GroupMember[] = [];
+  for (const entry of entries) {
+    const matched = (servedByFile[entry.file.name] ?? []).filter((id) => matchesGroup(patterns, id));
+    if (matched.length === 0) continue;
+    if (entry.status !== 'success') {
+      members.push({ entry, lanes: [] });
+      continue;
+    }
+    const lanes = entry.lanes.filter(
+      (lane) => !lane.groupName || matched.some((id) => laneGroupCovers(lane.groupName as string, id))
+    );
+    if (lanes.length > 0) members.push({ entry, lanes });
+  }
+  return members;
+}
+
+/** "5h", "daily", "weekly", "monthly", or "—" when the window length is unknown. */
+export function windowLabel(periodHours: number | null): string {
+  if (!periodHours || periodHours <= 0) return '—';
+  if (periodHours === 24) return 'daily';
+  if (periodHours === 24 * 7) return 'weekly';
+  if (periodHours >= 28 * 24 && periodHours <= 31 * 24) return 'monthly';
+  if (periodHours > 24 && periodHours % 24 === 0) return `${periodHours / 24}d`;
+  return `${Math.round(periodHours)}h`;
+}
+
+export interface ModelSuggestion {
+  /** Normalized model id; adding it as a group name with no patterns matches it by name. */
+  name: string;
+  providers: string[];
+}
+
+/**
+ * Quick-add suggestions from the model ids credentials serve: one per normalized id that no
+ * existing group covers, the ones most providers serve first.
+ */
+export const buildModelSuggestions = (
+  served: readonly { provider: string; models: readonly string[] }[],
+  groups: readonly ModelGroup[],
   limit = 12
-): ModelUsageSuggestion[] => {
-  const patterns = groups.flatMap((group) => group.patterns);
+): ModelSuggestion[] => {
+  const patterns = groups.flatMap(groupPatterns);
   // Adding a group replaces one with the same name, so never suggest an existing name.
   const names = new Set(groups.map((group) => group.name.trim().toLowerCase()));
-  const byName = new Map<string, ModelUsageSuggestion>();
-  for (const model of models) {
-    const name = normalizeModelId(model.model);
-    if (!name || names.has(name) || patterns.some((pattern) => matchesPattern(pattern, name))) continue;
-    const entry = byName.get(name) ?? { name, providers: [], totalTokens: 0, requests: 0 };
-    if (!entry.providers.includes(model.provider)) entry.providers.push(model.provider);
-    entry.totalTokens += model.totalTokens;
-    entry.requests += model.requests;
-    byName.set(name, entry);
+  const byName = new Map<string, ModelSuggestion>();
+  for (const { provider, models } of served) {
+    for (const model of models) {
+      const name = normalizeModelId(model);
+      if (!name || names.has(name) || patterns.some((pattern) => matchesPattern(pattern, name))) continue;
+      const entry = byName.get(name) ?? { name, providers: [] };
+      if (!entry.providers.includes(provider)) entry.providers.push(provider);
+      byName.set(name, entry);
+    }
   }
   return [...byName.values()]
-    .sort((a, b) => b.totalTokens - a.totalTokens || b.requests - a.requests || a.name.localeCompare(b.name))
+    .sort((a, b) => b.providers.length - a.providers.length || a.name.localeCompare(b.name))
     .slice(0, limit);
 };
