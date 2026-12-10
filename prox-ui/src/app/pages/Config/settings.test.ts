@@ -19,3 +19,8 @@ test('setting overrides change the first document and keep trailing documents in
   expect(after).toBe('observability:\n  logs:\n    debug: true\n---\n# kept as written\nextra:   {a: 1}\n');
   expect(normalizeYaml(STREAM)).toBe(STREAM);
 });
+
+test('saves a setting under a bare section header', () => {
+  const after = applyOverrides('observability:\nport: 8317\n', { debug: true });
+  expect(after).toBe('observability:\n  logs:\n    debug: true\nport: 8317\n');
+});

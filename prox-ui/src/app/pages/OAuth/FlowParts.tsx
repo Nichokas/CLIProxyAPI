@@ -112,8 +112,8 @@ export function AuthLink({ url }: { url?: string }) {
         <Button
           variant="primary"
           icon="external"
-          disabled={!url}
-          onClick={() => url && window.open(url, '_blank', 'noopener,noreferrer')}
+          disabled={!isWebUrl(url)}
+          onClick={() => isWebUrl(url) && window.open(url, '_blank', 'noopener,noreferrer')}
         >
           Open sign-in page
         </Button>
@@ -222,4 +222,9 @@ export function Alert({ children }: { children: ReactNode }) {
 
 export function Note({ children }: { children: ReactNode }) {
   return <p className={s.note}>{children}</p>;
+}
+
+/** The sign-in link comes from the server; only open real web pages, never `javascript:` and the like. */
+function isWebUrl(url: string | undefined): url is string {
+  return /^https?:\/\//i.test(url ?? '');
 }

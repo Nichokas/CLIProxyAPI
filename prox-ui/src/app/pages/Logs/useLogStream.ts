@@ -83,7 +83,8 @@ export function useLogStream(following: boolean) {
     return () => window.removeEventListener('prox:refresh', onRefresh);
   }, [load]);
 
-  const live = following && state.kind === 'ready';
+  // Keep polling through a failed read: a server restart or network blip should not stop following.
+  const live = following && (state.kind === 'ready' || state.kind === 'error');
   useEffect(() => {
     if (!live) return;
     const id = window.setInterval(() => {

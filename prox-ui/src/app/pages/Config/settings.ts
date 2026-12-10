@@ -1,4 +1,4 @@
-import { parseAllDocuments, parseDocument } from 'yaml';
+import { isScalar, parseAllDocuments, parseDocument } from 'yaml';
 
 export type SettingValue = boolean | string | number;
 
@@ -253,7 +253,14 @@ export function normalizeYaml(text: string): string {
 export function applyOverrides(text: string, overrides: Overrides): string {
   const { first, rest } = splitStream(text);
   for (const field of FIELDS) {
-    if (field.id in overrides) first.setIn(field.path, overrides[field.id]);
+    if (!(field.id in overrides)) continue;
+    // A bare section such as `routing:` is a null scalar, and setIn cannot descend into it.
+    for (let depth = 1; depth < field.path.length; depth++) {
+      const prefix = field.path.slice(0, depth);
+      const node = first.getIn(prefix, true);
+      if (isScalar(node) && node.value === null) first.setIn(prefix, first.createNode({}));
+    }
+    first.setIn(field.path, overrides[field.id]);
   }
   return first.toString(YAML_OUTPUT) + rest;
 }

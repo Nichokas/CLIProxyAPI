@@ -34,6 +34,8 @@ export const flowView = (state: FlowState): FlowView => {
 };
 
 const POLL_INTERVAL_MS = 3000;
+/** Consecutive failed status checks before a sign-in is reported as failed. */
+const MAX_POLL_FAILURES = 5;
 const SUCCESS_RESET_MS = 5000;
 const PROXY_INVALID =
   'Invalid proxy URL. Use http, https, socks5 or socks5h with a host (socks5 needs a port), and no path or query.';
@@ -110,9 +112,12 @@ export function useOAuthFlows(options: {
   };
 
   const poll = (id: string, state: string, attempt: OAuthAttempt) => {
+    // A failed status check leaves the server session alive, so a blip must not end the sign-in.
+    let failures = 0;
     attempt.poll(
       () => oauthApi.getAuthStatus(state, attempt.signal),
       (res) => {
+        failures = 0;
         if (res.status === 'ok') complete(id);
         else if (res.status === 'error') {
           // The session is over: it cannot accept a callback or a cancel any more.
@@ -130,9 +135,11 @@ export function useOAuthFlows(options: {
         return res.status === 'wait';
       },
       (error) => {
+        if (++failures < MAX_POLL_FAILURES) return true;
         const message = getErrorMessage(error, 'Status check failed');
         update(id, { status: 'error', error: message });
         notifyUnfocused(id, `${nameOf(id)} status check failed: ${message}`, 'error');
+        return false;
       },
       POLL_INTERVAL_MS
     );

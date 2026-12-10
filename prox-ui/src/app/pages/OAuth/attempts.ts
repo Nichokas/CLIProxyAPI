@@ -1,14 +1,15 @@
 export interface OAuthAttempt {
   readonly signal: AbortSignal;
   isCurrent: () => boolean;
-  /** True from poll() until a terminal result, a request error or invalidation. */
+  /** True from poll() until a terminal result, a request error that stops it, or invalidation. */
   isPolling: () => boolean;
   invalidate: () => void;
   schedule: (callback: () => void, delay: number) => void;
   poll: <T>(
     request: () => Promise<T>,
     onResult: (result: T) => boolean,
-    onError: (error: unknown) => void,
+    /** Returns true to keep polling after a failed request. */
+    onError: (error: unknown) => boolean,
     delay: number
   ) => void;
 }
@@ -56,8 +57,8 @@ export function createOAuthAttempts(scheduler: Scheduler) {
             else polling = false;
           } catch (error: unknown) {
             if (!attempt.isCurrent()) return;
-            polling = false;
-            onError(error);
+            if (onError(error)) attempt.schedule(() => void tick(), delay);
+            else polling = false;
           }
         };
         attempt.schedule(() => void tick(), delay);

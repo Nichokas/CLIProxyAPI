@@ -144,12 +144,15 @@ export function SiwcModal({
     setUrl(res.url);
     setPhase('wait');
     const expiresAt = Date.now() + res.expires_in * 1000;
+    // A failed status check leaves the server session alive; give up only after several in a row.
+    let failures = 0;
     attempt.poll<{ status: 'wait' | 'ok' | 'error' | 'expired' }>(
       () =>
         Date.now() >= expiresAt
           ? Promise.resolve({ status: 'expired' as const })
           : oauthApi.getAuthStatus(res.state, attempt.signal),
       (result) => {
+        failures = 0;
         setPhase(result.status);
         if (result.status === 'ok') {
           bind.complete();
@@ -158,7 +161,11 @@ export function SiwcModal({
         }
         return result.status === 'wait';
       },
-      () => setPhase('error'),
+      () => {
+        if (++failures < 5) return true;
+        setPhase('error');
+        return false;
+      },
       2000
     );
   };
