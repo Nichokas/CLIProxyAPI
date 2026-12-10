@@ -8,6 +8,8 @@ const ITEM_LINE = /^(\s*)-\s+(.+)$/;
 const COMMENTED_KEY = /^\s*#+\s*(?:-\s+)?("?[\w.-]+"?)\s*:\s*(\S.*)$/;
 /** Key-shaped tokens are hidden wherever they appear, comments included. */
 const TOKEN = /\b(?:sk|pk|rk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{16,}/;
+/** The password in a URL's userinfo, e.g. `socks5://user:pass@host`. */
+const URL_PASSWORD = /:\/\/[^\s/@:]*:([^\s/@]+)@/;
 
 /**
  * Line-based scan of YAML for credential values. Returns, per 0-based line index,
@@ -22,6 +24,11 @@ export function findSecrets(lines: readonly string[]): Map<number, number> {
     if (!trimmed) return;
     const token = TOKEN.exec(text);
     if (token) found.set(index, token.index);
+    const password = URL_PASSWORD.exec(text);
+    if (password) {
+      const column = password.index + password[0].length - password[1].length - 1;
+      found.set(index, Math.min(column, found.get(index) ?? column));
+    }
     if (trimmed.startsWith('#')) {
       const commented = COMMENTED_KEY.exec(text);
       if (commented && SECRET_KEY.test(commented[1])) {

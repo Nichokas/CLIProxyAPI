@@ -47,3 +47,10 @@ test('an unchanged diff line is masked when only the old side holds it as a secr
   const shown = lines.map(diffMasker(before, after));
   expect(shown.join('\n')).not.toContain('my-private-client-key');
 });
+
+test('hides the password in a proxy URL', () => {
+  const line = '  proxy-url: socks5://user:hunter2@192.168.1.1:1080/';
+  const column = findSecrets([line]).get(0);
+  expect(column).toBeDefined();
+  expect(line.slice(0, column)).toBe('  proxy-url: socks5://user:');
+});

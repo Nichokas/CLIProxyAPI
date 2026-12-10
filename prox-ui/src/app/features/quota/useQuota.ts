@@ -102,9 +102,9 @@ function syncRevision() {
   if (useStore.getState().revision !== current) useStore.setState({ revision: current, results: {}, loading: false });
 }
 
-async function fetchOne(key: string, file: AuthFileItem, type: QuotaProviderType) {
+async function fetchOne(key: string, file: AuthFileItem, type: QuotaProviderType, startedOn = connectionRevision()) {
+  if (startedOn !== connectionRevision()) return;
   syncRevision();
-  const startedOn = connectionRevision();
   const store = {
     ...useStore.getState(),
     set: (entry: QuotaEntry) => startedOn === connectionRevision() && useStore.getState().set(entry),
@@ -132,6 +132,8 @@ async function fetchOne(key: string, file: AuthFileItem, type: QuotaProviderType
 
 async function fetchAll(targets: { key: string; file: AuthFileItem; type: QuotaProviderType }[]) {
   syncRevision();
+  // The batch belongs to the connection it was queued on; it stops when that changes.
+  const startedOn = connectionRevision();
   const store = useStore.getState();
   if (store.loading) return;
   store.setLoading(true);
@@ -139,7 +141,8 @@ async function fetchAll(targets: { key: string; file: AuthFileItem; type: QuotaP
     const queue = [...targets];
     await Promise.all(
       Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-        for (let next = queue.shift(); next; next = queue.shift()) await fetchOne(next.key, next.file, next.type);
+        for (let next = queue.shift(); next && startedOn === connectionRevision(); next = queue.shift())
+          await fetchOne(next.key, next.file, next.type, startedOn);
       })
     );
   } finally {

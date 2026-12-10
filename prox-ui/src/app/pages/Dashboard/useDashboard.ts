@@ -9,7 +9,7 @@ import {
   type RecentRequestBucket,
 } from '@/utils/recentRequests';
 import { useCredentials } from '~/lib/credentials';
-import { createResource } from '~/lib/resource';
+import { connectionRevision, createResource } from '~/lib/resource';
 
 /** The backend keeps 20 buckets of 10 minutes per credential. */
 export const BUCKET_MINUTES = 10;
@@ -117,13 +117,15 @@ export function useDashboard() {
 
   useEffect(() => {
     const load = (force: boolean) => {
+      const startedOn = connectionRevision();
       void useConfigStore
         .getState()
         .fetchConfig(force)
         .then((cfg) => {
           // /v1/models needs a client API key; without one there is nothing to count.
           const key = cfg.apiKeys?.find((k) => k.trim())?.trim();
-          if (key) return useModelsStore.getState().fetchModels(apiBase, key, force);
+          // A config read on an earlier login must not load models into this one.
+          if (key && startedOn === connectionRevision()) return useModelsStore.getState().fetchModels(apiBase, key, force);
         })
         .catch(() => undefined);
     };

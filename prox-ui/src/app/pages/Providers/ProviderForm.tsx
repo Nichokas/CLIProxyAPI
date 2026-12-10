@@ -77,11 +77,12 @@ export function ProviderForm({
           {row ? `Edit ${info.label} provider` : 'Add provider'}
         </span>
       }
-      onClose={onClose}
+      // Closing mid-save would let the old save close whichever editor opens next.
+      onClose={saving ? () => undefined : onClose}
       footer={
         <>
           {error && <span className={s.formError}>{error}</span>}
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" onClick={() => void submit()} disabled={saving}>

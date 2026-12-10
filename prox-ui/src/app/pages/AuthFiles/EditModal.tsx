@@ -68,10 +68,11 @@ export function EditModal({
   return (
     <Modal
       title="Edit credential"
-      onClose={onClose}
+      // Closing mid-save would let the old save close whichever editor opens next.
+      onClose={saving ? () => undefined : onClose}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" disabled={!dirty || priorityInvalid || weightError !== null || saving} onClick={save}>

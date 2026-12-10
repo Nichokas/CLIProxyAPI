@@ -32,7 +32,8 @@ export function createResource<T>(fetcher: () => Promise<T>) {
   const empty = { data: null, error: null, loading: false, updatedAt: null };
 
   const store: UseBoundStore<StoreApi<State>> = create<State>((set, get) => {
-    const run = async (): Promise<void> => {
+    /** Reads once; true when the connection changed meanwhile and the read must be redone. */
+    const run = async (): Promise<boolean> => {
       const startedOn = connectionRevision();
       // A new connection starts from nothing rather than showing the old one's data.
       if (get().revision !== startedOn) set({ ...empty, revision: startedOn });
@@ -45,6 +46,7 @@ export function createResource<T>(fetcher: () => Promise<T>) {
       } finally {
         set({ loading: false });
       }
+      return startedOn !== connectionRevision();
     };
     return {
       ...empty,
@@ -56,10 +58,11 @@ export function createResource<T>(fetcher: () => Promise<T>) {
         }
         inflight = (async () => {
           try {
+            let changed: boolean;
             do {
               again = false;
-              await run();
-            } while (again);
+              changed = await run();
+            } while (again || changed);
           } finally {
             inflight = null;
           }
@@ -73,8 +76,9 @@ export function createResource<T>(fetcher: () => Promise<T>) {
     const state = store();
     const stale = state.revision !== connectionRevision();
     useEffect(() => {
-      const { data, loading, revision, refresh } = store.getState();
-      if ((data === null || revision !== connectionRevision()) && !loading) void refresh();
+      // refresh() queues behind a read still running for an earlier connection.
+      const { data, revision, refresh } = store.getState();
+      if (data === null || revision !== connectionRevision()) void refresh();
       const onRefresh = () => void store.getState().refresh();
       window.addEventListener('prox:refresh', onRefresh);
       return () => window.removeEventListener('prox:refresh', onRefresh);
