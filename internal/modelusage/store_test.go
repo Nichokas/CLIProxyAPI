@@ -2,11 +2,28 @@ package modelusage
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
+
+func TestMain(m *testing.M) {
+	redisqueue.SetUsageStatisticsEnabled(true)
+	os.Exit(m.Run())
+}
+
+func TestHandleUsageRespectsStatisticsOptOut(t *testing.T) {
+	redisqueue.SetUsageStatisticsEnabled(false)
+	defer redisqueue.SetUsageStatisticsEnabled(true)
+	s := NewStore()
+	s.HandleUsage(context.Background(), record("kiro", "claude-opus-5.5", 100, 10, false))
+	if seen := s.Snapshot().Models; len(seen) != 0 {
+		t.Fatalf("recorded %d models with usage statistics disabled", len(seen))
+	}
+}
 
 func record(provider, model string, in, out int64, failed bool) coreusage.Record {
 	return coreusage.Record{Provider: provider, Model: model, Failed: failed, Detail: coreusage.Detail{InputTokens: in, OutputTokens: out}}

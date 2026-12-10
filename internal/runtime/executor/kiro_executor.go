@@ -227,6 +227,11 @@ func kiroToken(auth *cliproxyauth.Auth) (kiroauth.Token, error) {
 
 func kiroRuntimeURL(auth *cliproxyauth.Auth, tok kiroauth.Token) string {
 	base := "https://runtime." + tok.RuntimeRegion() + ".kiro.dev"
+	// Builder ID sign-ins carry no Kiro profile; they are served by the
+	// CodeWhisperer endpoint in US East instead of the branded runtime.
+	if tok.AuthMethod == kiroauth.AuthMethodIdC && tok.ProfileArn == "" {
+		base = "https://codewhisperer.us-east-1.amazonaws.com"
+	}
 	if auth != nil && auth.Attributes != nil {
 		if override := strings.TrimSpace(auth.Attributes["base_url"]); override != "" {
 			base = override

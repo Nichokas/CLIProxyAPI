@@ -135,11 +135,35 @@ func normalizeAuthMethod(raw string) AuthMethod {
 
 // RuntimeRegion returns the region of the Kiro runtime service for this token.
 // The profile ARN (arn:aws:codewhisperer:<region>:...) wins over the default.
+// A region that fails ValidRegion falls back to the default, so a crafted
+// credential file cannot point requests at a host outside AWS or Kiro.
 func (t Token) RuntimeRegion() string {
-	if parts := strings.Split(t.ProfileArn, ":"); len(parts) >= 4 && parts[3] != "" {
+	if parts := strings.Split(t.ProfileArn, ":"); len(parts) >= 4 && ValidRegion(parts[3]) {
 		return parts[3]
 	}
 	return DefaultRegion
+}
+
+// ValidRegion reports whether s looks like an AWS region name such as
+// "us-east-1" or "us-gov-west-1": lowercase letter groups, then a number.
+// It gates every region that is interpolated into a hostname.
+func ValidRegion(s string) bool {
+	parts := strings.Split(s, "-")
+	if len(parts) < 3 {
+		return false
+	}
+	for i, part := range parts {
+		if part == "" {
+			return false
+		}
+		last := i == len(parts)-1
+		for _, r := range part {
+			if last && (r < '0' || r > '9') || !last && (r < 'a' || r > 'z') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // TokenType returns the TokenType header Kiro expects for this auth method, or "" for none.
@@ -338,6 +362,9 @@ func Refresh(ctx context.Context, client *http.Client, t Token) (Token, error) {
 		region := t.Region
 		if region == "" {
 			region = DefaultRegion
+		}
+		if !ValidRegion(region) {
+			return Token{}, fmt.Errorf("kiro: invalid SSO region %q", region)
 		}
 		endpoint = "https://oidc." + region + ".amazonaws.com/token"
 		body = map[string]string{

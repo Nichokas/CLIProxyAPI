@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
+	kiroauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/kiro"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -267,5 +268,16 @@ func TestKiroExecutorPrepareRequestAuthOnlyWhenExpired(t *testing.T) {
 	auth.Metadata["expired"] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	if !exec.ShouldPrepareRequestAuth(auth) {
 		t.Fatal("expired token should be refreshed before the request")
+	}
+}
+
+func TestKiroRuntimeURLBuilderIDUsesCodeWhisperer(t *testing.T) {
+	builder := kiroauth.Token{AuthMethod: kiroauth.AuthMethodIdC}
+	if got := kiroRuntimeURL(nil, builder); got != "https://codewhisperer.us-east-1.amazonaws.com/generateAssistantResponse/" {
+		t.Fatalf("Builder ID URL = %q", got)
+	}
+	profiled := kiroauth.Token{AuthMethod: kiroauth.AuthMethodSocial, ProfileArn: "arn:aws:codewhisperer:eu-central-1:1:profile/x"}
+	if got := kiroRuntimeURL(nil, profiled); got != "https://runtime.eu-central-1.kiro.dev/generateAssistantResponse/" {
+		t.Fatalf("profiled URL = %q", got)
 	}
 }

@@ -127,3 +127,20 @@ func TestGetUsageLimitsErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestValidRegionRejectsHostInjection(t *testing.T) {
+	for _, ok := range []string{"us-east-1", "eu-central-1", "us-gov-west-1"} {
+		if !ValidRegion(ok) {
+			t.Errorf("ValidRegion(%q) = false, want true", ok)
+		}
+	}
+	for _, bad := range []string{"", "us-east", "evil.com/x", "us-east-1.attacker.net#", "US-EAST-1", "us--1", "us-east-1a"} {
+		if ValidRegion(bad) {
+			t.Errorf("ValidRegion(%q) = true, want false", bad)
+		}
+	}
+	tok := Token{ProfileArn: "arn:aws:codewhisperer:attacker.net#:123:profile/x"}
+	if got := tok.RuntimeRegion(); got != DefaultRegion {
+		t.Errorf("RuntimeRegion() = %q, want default for a crafted ARN", got)
+	}
+}

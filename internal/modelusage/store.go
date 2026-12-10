@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
@@ -151,6 +152,10 @@ func (s *Store) Load(path string) error {
 
 // HandleUsage implements coreusage.Plugin.
 func (s *Store) HandleUsage(_ context.Context, record coreusage.Record) {
+	// usage-statistics-enabled: false means usage data is discarded, so count nothing.
+	if !redisqueue.UsageStatisticsEnabled() {
+		return
+	}
 	model := strings.TrimSpace(record.Model)
 	if model == "" {
 		return
