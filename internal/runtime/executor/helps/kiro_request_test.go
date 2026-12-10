@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
@@ -214,4 +215,14 @@ func TestBuildKiroPayloadFailsToolUseInterruptedByTextTurn(t *testing.T) {
 	interrupted := root.Get("conversationState.history.2.userInputMessage")
 	assertKiroString(t, interrupted, "userInputMessageContext.toolResults.0.toolUseId", "t1")
 	assertKiroString(t, interrupted, "userInputMessageContext.toolResults.0.status", "error")
+}
+
+func TestBuildKiroPayloadKeepsClientFunctionNamedWebSearch(t *testing.T) {
+	root := buildKiroTest(t, `{
+		"tools":[{"name":"web_search","description":"Search","input_schema":{"type":"object","properties":{"q":{"type":"string"}}}}],
+		"messages":[{"role":"user","content":"find it"}]
+	}`, KiroRequestOptions{})
+	if !strings.Contains(root.Raw, `"web_search"`) {
+		t.Fatalf("client function web_search was dropped: %s", root.Raw)
+	}
 }

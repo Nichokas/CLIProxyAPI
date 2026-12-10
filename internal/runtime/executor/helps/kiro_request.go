@@ -473,7 +473,9 @@ func kiroToolsFromClaude(tools ojson.Result) ([]kiroTool, error) {
 		name := tool.Get("name").String()
 		toolType := tool.Get("type").String()
 		// Server tools (web_search_*, code_execution_*, ...) have no Kiro equivalent.
-		if (toolType != "" && toolType != "custom") || name == "web_search" || name == "websearch" {
+		// They are recognized by type; a client function that happens to be named
+		// web_search is an ordinary tool.
+		if toolType != "" && toolType != "custom" {
 			continue
 		}
 		schema, err := normalizeKiroToolSchema(tool.Get("input_schema"))

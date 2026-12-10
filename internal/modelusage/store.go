@@ -150,6 +150,37 @@ func (s *Store) Load(path string) error {
 	return nil
 }
 
+// totalsFromDetail prefers the canonical token breakdown, whose input includes
+// cache reads/writes and whose output includes reasoning for every provider.
+// The legacy fields disagree on that across providers, so they are only the
+// fallback when no valid breakdown was recorded.
+func totalsFromDetail(d coreusage.Detail) Totals {
+	if b := d.TokenBreakdown; b.Valid() {
+		return Totals{
+			InputTokens:     b.Input.TotalTokens,
+			OutputTokens:    b.Output.TotalTokens,
+			ReasoningTokens: b.Output.ReasoningTokens,
+			CachedTokens:    b.Input.CacheReadTokens,
+			TotalTokens:     b.TotalTokens,
+		}
+	}
+	cached := d.CachedTokens
+	if cached == 0 {
+		cached = d.CacheReadTokens
+	}
+	total := d.TotalTokens
+	if total == 0 {
+		total = d.InputTokens + d.OutputTokens
+	}
+	return Totals{
+		InputTokens:     d.InputTokens,
+		OutputTokens:    d.OutputTokens,
+		ReasoningTokens: d.ReasoningTokens,
+		CachedTokens:    cached,
+		TotalTokens:     total,
+	}
+}
+
 // HandleUsage implements coreusage.Plugin.
 func (s *Store) HandleUsage(_ context.Context, record coreusage.Record) {
 	// usage-statistics-enabled: false means usage data is discarded, so count nothing.
@@ -168,24 +199,9 @@ func (s *Store) HandleUsage(_ context.Context, record coreusage.Record) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	d := record.Detail
-	cached := d.CachedTokens
-	if cached == 0 {
-		cached = d.CacheReadTokens
-	}
-	total := d.TotalTokens
-	if total == 0 {
-		total = d.InputTokens + d.OutputTokens
-	}
-	delta := Totals{
-		Requests:        1,
-		InputTokens:     d.InputTokens,
-		OutputTokens:    d.OutputTokens,
-		ReasoningTokens: d.ReasoningTokens,
-		CachedTokens:    cached,
-		TotalTokens:     total,
-		LastUsed:        at,
-	}
+	delta := totalsFromDetail(record.Detail)
+	delta.Requests = 1
+	delta.LastUsed = at
 	if record.Failed {
 		delta.Failed = 1
 	}

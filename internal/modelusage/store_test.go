@@ -126,3 +126,16 @@ func TestGroupsAndCountersPersist(t *testing.T) {
 		t.Fatalf("persisted totals = %+v", snap.Groups[0].Total)
 	}
 }
+
+func TestHandleUsagePrefersCanonicalBreakdown(t *testing.T) {
+	s := NewStore()
+	r := record("claude", "claude-opus-5-5", 10, 5, false)
+	// Claude-style legacy fields leave the 90 cache-read tokens out of InputTokens.
+	r.Detail.CacheReadTokens = 90
+	r.Detail.TokenBreakdown = coreusage.NewSubsetTokenBreakdown(100, 90, 0, 5, 0, 105)
+	s.HandleUsage(context.Background(), r)
+	got := s.Snapshot().Models[0].Totals
+	if got.InputTokens != 100 || got.OutputTokens != 5 || got.TotalTokens != 105 || got.CachedTokens != 90 {
+		t.Fatalf("totals = %+v, want input 100, output 5, total 105, cached 90", got)
+	}
+}
