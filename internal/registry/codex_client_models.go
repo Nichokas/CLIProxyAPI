@@ -5,10 +5,12 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -20,7 +22,13 @@ type codexClientModelsPayload struct {
 }
 
 type codexClientModelsStore struct {
-	mu                sync.RWMutex
+	mu sync.RWMutex
+	// base is the validated embedded or remote catalog.
+	base []byte
+	// live holds templates from the upstream Codex models API, keyed by slug.
+	// Only slugs missing from base are added to data.
+	live map[string]map[string]any
+	// data is base plus the live templates it lacks.
 	data              []byte
 	revision          uint64
 	responsesLiteMap  map[string]bool
@@ -85,22 +93,108 @@ func CodexClientModelThinkingLevels(slug string) []string {
 }
 
 func loadCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
-	responsesLiteMap, thinkingLevelsMap, err := parseAndValidateCodexClientModelsJSON(data)
-	if err != nil {
+	if _, _, err := parseAndValidateCodexClientModelsJSON(data); err != nil {
 		return false, fmt.Errorf("%s: %w", source, err)
 	}
-
-	cloned := append([]byte(nil), data...)
 	codexClientCatalogStore.mu.Lock()
 	defer codexClientCatalogStore.mu.Unlock()
-	if bytes.Equal(codexClientCatalogStore.data, cloned) {
+	codexClientCatalogStore.base = append([]byte(nil), data...)
+	return codexClientCatalogStore.publishLocked()
+}
+
+// MergeCodexClientLiveModels records Codex client templates returned by the
+// upstream Codex models API. Slugs the base catalog lacks are served from these
+// templates, so new upstream models appear without a catalog release. Entries
+// that fail catalog validation are skipped. It reports whether the served
+// catalog changed.
+func MergeCodexClientLiveModels(entries []map[string]any) bool {
+	valid := make(map[string]map[string]any, len(entries))
+	for _, entry := range entries {
+		slug, err := requiredCodexClientModelString(entry, "slug")
+		if err != nil {
+			continue
+		}
+		if err = validateCodexClientModel(entry); err != nil {
+			log.Debugf("registry: skipping live Codex model %q: %v", slug, err)
+			continue
+		}
+		valid[slug] = entry
+	}
+	if len(valid) == 0 {
+		return false
+	}
+	codexClientCatalogStore.mu.Lock()
+	defer codexClientCatalogStore.mu.Unlock()
+	if codexClientCatalogStore.live == nil {
+		codexClientCatalogStore.live = make(map[string]map[string]any, len(valid))
+	}
+	for slug, entry := range valid {
+		codexClientCatalogStore.live[slug] = entry
+	}
+	changed, err := codexClientCatalogStore.publishLocked()
+	if err != nil {
+		log.Warnf("registry: failed to merge live Codex models: %v", err)
+	}
+	return changed
+}
+
+// publishLocked rebuilds data from base and live. The caller holds mu.
+func (s *codexClientModelsStore) publishLocked() (bool, error) {
+	merged, err := mergeCodexClientLiveTemplates(s.base, s.live)
+	if err != nil {
+		return false, err
+	}
+	responsesLiteMap, thinkingLevelsMap, err := parseAndValidateCodexClientModelsJSON(merged)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Equal(s.data, merged) {
 		return false, nil
 	}
-	codexClientCatalogStore.data = cloned
-	codexClientCatalogStore.responsesLiteMap = responsesLiteMap
-	codexClientCatalogStore.thinkingLevelsMap = thinkingLevelsMap
-	codexClientCatalogStore.revision++
+	s.data = merged
+	s.responsesLiteMap = responsesLiteMap
+	s.thinkingLevelsMap = thinkingLevelsMap
+	s.revision++
 	return true, nil
+}
+
+// mergeCodexClientLiveTemplates appends live templates whose slug base lacks,
+// in slug order. base is returned unchanged when nothing is missing.
+func mergeCodexClientLiveTemplates(base []byte, live map[string]map[string]any) ([]byte, error) {
+	if len(live) == 0 {
+		return base, nil
+	}
+	var payload codexClientModelsPayload
+	if err := json.Unmarshal(base, &payload); err != nil {
+		return nil, fmt.Errorf("decode Codex client model catalog: %w", err)
+	}
+	known := make(map[string]struct{}, len(payload.Models))
+	for _, model := range payload.Models {
+		if slug, ok := model["slug"].(string); ok {
+			known[strings.TrimSpace(slug)] = struct{}{}
+		}
+	}
+	missing := make([]string, 0, len(live))
+	for slug := range live {
+		if _, ok := known[slug]; !ok {
+			missing = append(missing, slug)
+		}
+	}
+	if len(missing) == 0 {
+		return base, nil
+	}
+	sort.Strings(missing)
+	doc := ojson.NewDoc(base)
+	for _, slug := range missing {
+		raw, err := json.Marshal(live[slug])
+		if err != nil {
+			return nil, fmt.Errorf("encode live Codex model %q: %w", slug, err)
+		}
+		if err = doc.SetRawBytes("models.-1", raw); err != nil {
+			return nil, fmt.Errorf("append live Codex model %q: %w", slug, err)
+		}
+	}
+	return doc.Bytes(), nil
 }
 
 // ValidateCodexClientModelsJSON validates the fields required to serve a
