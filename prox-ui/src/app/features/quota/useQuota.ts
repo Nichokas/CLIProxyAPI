@@ -209,8 +209,11 @@ async function fetchAll(targets: { key: string; file: AuthFileItem; type: QuotaT
     const queue = [...targets];
     await Promise.all(
       Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-        for (let next = queue.shift(); next && startedOn === connectionRevision(); next = queue.shift())
-          taken = { ...taken, ...(await fetchOne(next.key, next.file, next.type, startedOn)) };
+        for (let next = queue.shift(); next && startedOn === connectionRevision(); next = queue.shift()) {
+          // Read `taken` after the await, or concurrent workers overwrite each other's samples.
+          const samples = await fetchOne(next.key, next.file, next.type, startedOn);
+          taken = { ...taken, ...samples };
+        }
       })
     );
   } finally {
