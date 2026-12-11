@@ -21,7 +21,7 @@ import { useCredentials } from '~/lib/credentials';
 import { maskEmail } from '~/lib/format';
 import { connectionRevision, errorMessage } from '~/lib/resource';
 import { buildKiroLane, isKiroFile, parseKiroLimits } from './kiro';
-import { DAY_MS, appendSample, type Account, type History } from './model';
+import { DAY_MS, appendSample, mergeHistory, type Account, type History } from './model';
 
 /** Vendored quota providers plus the ones this panel reads itself. */
 export type QuotaType = QuotaProviderType | 'kiro';
@@ -61,6 +61,7 @@ export type QuotaEntry =
     };
 
 const HISTORY_KEY = 'prox-quota-history-v1';
+const HISTORY_PATH = '/observability/quota/history';
 const HISTORY_KEEP_MS = 21 * DAY_MS;
 const AUTO_REFRESH_MS = 5 * 60_000;
 const CONCURRENCY = 4;
@@ -73,6 +74,18 @@ const readHistory = (): History => {
   }
 };
 
+const saveHistory = (history: History) => {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+  } catch {
+    /* storage full or disabled: history stays in memory */
+  }
+};
+
+/** One sample per measured lane, keyed like the history. */
+const samplesOf = (lanes: Lane[], at: number): History =>
+  Object.fromEntries(lanes.filter((l) => l.remaining !== null).map((l) => [l.name, [{ t: at, r: l.remaining as number }]]));
+
 interface QuotaStore {
   /** Connection the results were read on; results from an earlier login are dropped. */
   revision: number;
@@ -81,6 +94,8 @@ interface QuotaStore {
   loading: boolean;
   set: (entry: QuotaEntry) => void;
   record: (lanes: Lane[], at: number) => void;
+  /** Merge the server's shared history into this browser's. */
+  adopt: (server: unknown) => void;
   setLoading: (loading: boolean) => void;
 }
 
@@ -97,11 +112,13 @@ const useStore = create<QuotaStore>((set) => ({
         if (lane.remaining === null) continue;
         history[lane.name] = appendSample(history[lane.name] ?? [], { t: at, r: lane.remaining }, HISTORY_KEEP_MS);
       }
-      try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
-      } catch {
-        /* storage full or disabled: history stays in memory */
-      }
+      saveHistory(history);
+      return { history };
+    }),
+  adopt: (server) =>
+    set((st) => {
+      const history = mergeHistory(st.history, server);
+      saveHistory(history);
       return { history };
     }),
   setLoading: (loading) => set({ loading }),
@@ -124,14 +141,42 @@ async function fetchLanes(key: string, file: AuthFileItem, type: QuotaType, now:
   });
 }
 
+/** Connection this browser's whole local history was last sent on. */
+let uploadedOn: number | null = null;
+
+/**
+ * Send samples to the server and adopt its history, which holds what every
+ * browser recorded. The first sync on a connection sends the whole local
+ * history so samples taken before the server kept them are not lost.
+ */
+async function syncHistory(samples: History) {
+  const startedOn = connectionRevision();
+  const body = uploadedOn === startedOn ? samples : useStore.getState().history;
+  try {
+    const res = await apiClient.post<{ history?: unknown }>(HISTORY_PATH, { samples: body });
+    if (startedOn !== connectionRevision()) return;
+    uploadedOn = startedOn;
+    useStore.getState().adopt(res?.history);
+  } catch {
+    // An older server or a dropped request: keep the local history and resend it all next time.
+    if (uploadedOn === startedOn) uploadedOn = null;
+  }
+}
+
 /** Start a new connection with no results, so another server's quota never shows. */
 function syncRevision() {
   const current = connectionRevision();
   if (useStore.getState().revision !== current) useStore.setState({ revision: current, results: {}, loading: false });
 }
 
-async function fetchOne(key: string, file: AuthFileItem, type: QuotaType, startedOn = connectionRevision()) {
-  if (startedOn !== connectionRevision()) return;
+/** Fetch one credential's quota and record it; returns the samples taken. */
+async function fetchOne(
+  key: string,
+  file: AuthFileItem,
+  type: QuotaType,
+  startedOn = connectionRevision()
+): Promise<History> {
+  if (startedOn !== connectionRevision()) return {};
   syncRevision();
   const store = {
     ...useStore.getState(),
@@ -145,8 +190,10 @@ async function fetchOne(key: string, file: AuthFileItem, type: QuotaType, starte
     const lanes = await fetchLanes(key, file, type, fetchedAt);
     store.set({ key, file, type, status: 'success', lanes, fetchedAt });
     store.record(lanes, fetchedAt);
+    return startedOn === connectionRevision() ? samplesOf(lanes, fetchedAt) : {};
   } catch (error) {
     store.set({ key, file, type, status: 'error', error: errorMessage(error) });
+    return {};
   }
 }
 
@@ -157,17 +204,20 @@ async function fetchAll(targets: { key: string; file: AuthFileItem; type: QuotaT
   const store = useStore.getState();
   if (store.loading) return;
   store.setLoading(true);
+  let taken: History = {};
   try {
     const queue = [...targets];
     await Promise.all(
       Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
         for (let next = queue.shift(); next && startedOn === connectionRevision(); next = queue.shift())
-          await fetchOne(next.key, next.file, next.type, startedOn);
+          taken = { ...taken, ...(await fetchOne(next.key, next.file, next.type, startedOn)) };
       })
     );
   } finally {
     store.setLoading(false);
   }
+  // One sync per batch, so every refresh also picks up what other browsers recorded.
+  if (startedOn === connectionRevision()) await syncHistory(taken);
 }
 
 export interface QuotaView {
@@ -200,7 +250,7 @@ export function useQuota(): QuotaView {
   const refreshOne = useCallback(
     (key: string) => {
       const target = targets.find((t) => t.key === key);
-      if (target) void fetchOne(target.key, target.file, target.type);
+      if (target) void fetchOne(target.key, target.file, target.type).then(syncHistory);
     },
     [targetKey]
   );
@@ -211,6 +261,7 @@ export function useQuota(): QuotaView {
     const results = useStore.getState().results;
     const missing = targets.filter((t) => !results[t.key]);
     if (missing.length) void fetchAll(missing);
+    else if (uploadedOn !== connectionRevision()) void syncHistory({});
     const timer = window.setInterval(refreshAll, AUTO_REFRESH_MS);
     window.addEventListener('prox:refresh', refreshAll);
     return () => {

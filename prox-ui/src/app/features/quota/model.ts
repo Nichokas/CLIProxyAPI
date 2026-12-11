@@ -2,8 +2,8 @@
  * Quota pool model: pure functions over account snapshots and recorded samples.
  *
  * A pool is every account of one provider. Each account contributes up to
- * `weight * 100` percent. Recorded history comes from samples the browser kept
- * on earlier refreshes. The projection assumes each account keeps its own burn
+ * `weight * 100` percent. Recorded history comes from samples taken on earlier
+ * refreshes, shared through the server so every browser draws the same history. The projection assumes each account keeps its own burn
  * rate (scaled by the "future usage" factor) and refills to 100% at each reset.
  */
 
@@ -265,6 +265,25 @@ export function drainSeries(points: readonly Point[], bucketMs: number): Point[]
       out.push({ t, v: used / hours });
       out.push({ t: t1, v: used / hours });
     }
+  }
+  return out;
+}
+
+/**
+ * Union of two histories (this browser's and the server's), per series in time
+ * order. Samples at one instant collapse to one; malformed server entries are dropped.
+ */
+export function mergeHistory(a: History, b: unknown): History {
+  const out: History = { ...a };
+  if (!b || typeof b !== 'object') return out;
+  for (const [key, raw] of Object.entries(b as Record<string, unknown>)) {
+    if (!Array.isArray(raw)) continue;
+    const incoming = raw.filter(
+      (s): s is Sample => !!s && typeof s.t === 'number' && typeof s.r === 'number' && Number.isFinite(s.r)
+    );
+    const byTime = new Map<number, Sample>();
+    for (const s of [...(out[key] ?? []), ...incoming]) byTime.set(s.t, { t: s.t, r: s.r });
+    out[key] = [...byTime.values()].sort((x, y) => x.t - y.t);
   }
   return out;
 }

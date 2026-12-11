@@ -4,6 +4,7 @@ import {
   appendSample,
   buildPool,
   burnRate,
+  mergeHistory,
   projectAccount,
   type Account,
 } from '../src/app/features/quota/model';
@@ -103,4 +104,25 @@ describe('buildPool', () => {
 test('appendSample drops duplicates and old samples', () => {
   const kept = appendSample([{ t: now - 10 * HOUR_MS, r: 1 }, { t: now - 30_000, r: 5 }], { t: now, r: 5 }, 5 * HOUR_MS);
   expect(kept).toEqual([{ t: now - 30_000, r: 5 }]);
+});
+
+describe('mergeHistory', () => {
+  test('unions both histories per series in time order', () => {
+    const local = { a: [{ t: 1, r: 90 }, { t: 3, r: 80 }] };
+    const server = { a: [{ t: 2, r: 85 }, { t: 3, r: 80 }], b: [{ t: 5, r: 40 }] };
+    expect(mergeHistory(local, server)).toEqual({
+      a: [
+        { t: 1, r: 90 },
+        { t: 2, r: 85 },
+        { t: 3, r: 80 },
+      ],
+      b: [{ t: 5, r: 40 }],
+    });
+  });
+
+  test('ignores a malformed server payload', () => {
+    const local = { a: [{ t: 1, r: 90 }] };
+    expect(mergeHistory(local, undefined)).toEqual(local);
+    expect(mergeHistory(local, { a: 'x', b: [{ t: 'x', r: 1 }, null] })).toEqual({ a: [{ t: 1, r: 90 }], b: [] });
+  });
 });
