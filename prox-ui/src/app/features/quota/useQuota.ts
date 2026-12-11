@@ -161,9 +161,12 @@ let uploadedOn: number | null = null;
  * Send samples to the server and adopt its history, which holds what every
  * browser recorded. The first sync on a connection sends the whole local
  * history so samples taken before the server kept them are not lost.
+ * `startedOn` is the connection the samples were taken on; a sync that
+ * outlived it is dropped, so one server's history never reaches another.
  */
-async function syncHistory(samples: History) {
-  const startedOn = connectionRevision();
+async function syncHistory(samples: History, startedOn: number) {
+  if (startedOn !== connectionRevision()) return;
+  syncRevision();
   const body = uploadedOn === startedOn ? samples : useStore.getState().history;
   try {
     const res = await apiClient.post<{ history?: unknown }>(HISTORY_PATH, { samples: body });
@@ -234,7 +237,7 @@ async function fetchAll(targets: { key: string; file: AuthFileItem; type: QuotaT
     store.setLoading(false);
   }
   // One sync per batch, so every refresh also picks up what other browsers recorded.
-  if (startedOn === connectionRevision()) await syncHistory(taken);
+  if (startedOn === connectionRevision()) await syncHistory(taken, startedOn);
 }
 
 export interface QuotaView {
@@ -269,7 +272,9 @@ export function useQuota(): QuotaView {
   const refreshOne = useCallback(
     (key: string) => {
       const target = targets.find((t) => t.key === key);
-      if (target) void fetchOne(target.key, target.file, target.type).then(syncHistory);
+      if (!target) return;
+      const startedOn = connectionRevision();
+      void fetchOne(target.key, target.file, target.type, startedOn).then((samples) => syncHistory(samples, startedOn));
     },
     [targetKey]
   );
@@ -280,7 +285,7 @@ export function useQuota(): QuotaView {
     const results = useStore.getState().results;
     const missing = targets.filter((t) => !results[t.key]);
     if (missing.length) void fetchAll(missing);
-    else if (uploadedOn !== connectionRevision()) void syncHistory({});
+    else if (uploadedOn !== connectionRevision()) void syncHistory({}, connectionRevision());
     const timer = window.setInterval(refreshAll, AUTO_REFRESH_MS);
     window.addEventListener('prox:refresh', refreshAll);
     return () => {
