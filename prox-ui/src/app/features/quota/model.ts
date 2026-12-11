@@ -277,12 +277,13 @@ export function mergeHistory(a: History, b: unknown): History {
   const out: History = { ...a };
   if (!b || typeof b !== 'object') return out;
   for (const [key, raw] of Object.entries(b as Record<string, unknown>)) {
-    if (!Array.isArray(raw)) continue;
+    // Series names come from the server; never touch inherited properties like `constructor`.
+    if (!Array.isArray(raw) || key === '__proto__') continue;
     const incoming = raw.filter(
       (s): s is Sample => !!s && typeof s.t === 'number' && typeof s.r === 'number' && Number.isFinite(s.r)
     );
     const byTime = new Map<number, Sample>();
-    for (const s of [...(out[key] ?? []), ...incoming]) byTime.set(s.t, { t: s.t, r: s.r });
+    for (const s of [...(Object.hasOwn(out, key) ? out[key] : []), ...incoming]) byTime.set(s.t, { t: s.t, r: s.r });
     out[key] = [...byTime.values()].sort((x, y) => x.t - y.t);
   }
   return out;
