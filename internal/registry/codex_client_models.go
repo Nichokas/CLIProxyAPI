@@ -105,10 +105,9 @@ func loadCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
 // MergeCodexClientLiveModels records Codex client templates returned by the
 // upstream Codex models API. Slugs the base catalog lacks are served from these
 // templates, so new upstream models appear without a catalog release. Entries
-// that fail catalog validation are skipped. It reports whether the served
-// catalog changed.
-func MergeCodexClientLiveModels(entries []map[string]any) bool {
-	valid := make(map[string]map[string]any, len(entries))
+// that fail catalog validation are skipped. It returns the accepted entries.
+func MergeCodexClientLiveModels(entries []map[string]any) []map[string]any {
+	accepted := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
 		slug, err := requiredCodexClientModelString(entry, "slug")
 		if err != nil {
@@ -118,24 +117,24 @@ func MergeCodexClientLiveModels(entries []map[string]any) bool {
 			log.Debugf("registry: skipping live Codex model %q: %v", slug, err)
 			continue
 		}
-		valid[slug] = entry
+		accepted = append(accepted, entry)
 	}
-	if len(valid) == 0 {
-		return false
+	if len(accepted) == 0 {
+		return accepted
 	}
 	codexClientCatalogStore.mu.Lock()
 	defer codexClientCatalogStore.mu.Unlock()
 	if codexClientCatalogStore.live == nil {
-		codexClientCatalogStore.live = make(map[string]map[string]any, len(valid))
+		codexClientCatalogStore.live = make(map[string]map[string]any, len(accepted))
 	}
-	for slug, entry := range valid {
+	for _, entry := range accepted {
+		slug, _ := requiredCodexClientModelString(entry, "slug")
 		codexClientCatalogStore.live[slug] = entry
 	}
-	changed, err := codexClientCatalogStore.publishLocked()
-	if err != nil {
+	if _, err := codexClientCatalogStore.publishLocked(); err != nil {
 		log.Warnf("registry: failed to merge live Codex models: %v", err)
 	}
-	return changed
+	return accepted
 }
 
 // publishLocked rebuilds data from base and live. The caller holds mu.

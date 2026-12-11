@@ -51,12 +51,15 @@ func TestMergeCodexClientLiveModels(t *testing.T) {
 
 	invalid := codexLiveTestEntry("gpt-live-invalid", "x")
 	delete(invalid, "base_instructions")
-	changed := MergeCodexClientLiveModels([]map[string]any{
+	accepted := MergeCodexClientLiveModels([]map[string]any{
 		codexLiveTestEntry("gpt-live-new", "from upstream"),
 		codexLiveTestEntry("gpt-5.5", "upstream copy"),
 		invalid,
 	})
-	if !changed || GetCodexClientModelsRevision() == revision {
+	if len(accepted) != 2 {
+		t.Fatalf("accepted %d entries, want 2 (invalid skipped)", len(accepted))
+	}
+	if GetCodexClientModelsRevision() == revision {
 		t.Fatal("merging a new slug did not change the catalog")
 	}
 	if description, ok := codexClientCatalogDescription(t, "gpt-live-new"); !ok || description != "from upstream" {
@@ -68,8 +71,10 @@ func TestMergeCodexClientLiveModels(t *testing.T) {
 	if _, ok := codexClientCatalogDescription(t, "gpt-live-invalid"); ok {
 		t.Fatal("invalid live template was served")
 	}
-	if MergeCodexClientLiveModels([]map[string]any{codexLiveTestEntry("gpt-live-new", "from upstream")}) {
-		t.Fatal("re-merging the same template reported a change")
+	revision = GetCodexClientModelsRevision()
+	MergeCodexClientLiveModels([]map[string]any{codexLiveTestEntry("gpt-live-new", "from upstream")})
+	if GetCodexClientModelsRevision() != revision {
+		t.Fatal("re-merging the same template changed the catalog")
 	}
 
 	// A remote catalog refresh keeps live-only slugs.
