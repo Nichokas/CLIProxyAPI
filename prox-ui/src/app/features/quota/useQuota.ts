@@ -2,6 +2,8 @@ import { useCallback, useEffect } from 'react';
 import { create } from 'zustand';
 import i18n from '@/i18n';
 import { apiClient } from '@/services/api';
+import { useAuthStore } from '@/stores';
+import { normalizeApiBase } from '@/utils/connection';
 import type { AuthFileItem } from '@/types';
 import { classifyQuotaFiles } from '@/features/quota/logic';
 import { buildTimelineLanes, type TimelineLane } from '@/features/quota/quotaTimelineModel';
@@ -66,9 +68,19 @@ const HISTORY_KEEP_MS = 21 * DAY_MS;
 const AUTO_REFRESH_MS = 5 * 60_000;
 const CONCURRENCY = 4;
 
+/** History is kept per server, so one server's credentials never reach another. */
+const historyKey = () => `${HISTORY_KEY}:${normalizeApiBase(useAuthStore.getState().apiBase)}`;
+
 const readHistory = (): History => {
   try {
-    return JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '{}') as History;
+    const own = localStorage.getItem(historyKey());
+    if (own) return JSON.parse(own) as History;
+    // History used to live under one key for every server; it moves to the first server read.
+    const legacy = localStorage.getItem(HISTORY_KEY);
+    if (!legacy) return {};
+    localStorage.setItem(historyKey(), legacy);
+    localStorage.removeItem(HISTORY_KEY);
+    return JSON.parse(legacy) as History;
   } catch {
     return {};
   }
@@ -76,7 +88,7 @@ const readHistory = (): History => {
 
 const saveHistory = (history: History) => {
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+    localStorage.setItem(historyKey(), JSON.stringify(history));
   } catch {
     /* storage full or disabled: history stays in memory */
   }
@@ -87,7 +99,7 @@ const samplesOf = (lanes: Lane[], at: number): History =>
   Object.fromEntries(lanes.filter((l) => l.remaining !== null).map((l) => [l.name, [{ t: at, r: l.remaining as number }]]));
 
 interface QuotaStore {
-  /** Connection the results were read on; results from an earlier login are dropped. */
+  /** Connection the results and history belong to; an earlier login's are dropped. */
   revision: number;
   results: Record<string, QuotaEntry>;
   history: History;
@@ -100,9 +112,10 @@ interface QuotaStore {
 }
 
 const useStore = create<QuotaStore>((set) => ({
-  revision: connectionRevision(),
+  // No connection yet: the first syncRevision loads the connected server's history.
+  revision: -1,
   results: {},
-  history: readHistory(),
+  history: {},
   loading: false,
   set: (entry) => set((st) => ({ results: { ...st.results, [entry.key]: entry } })),
   record: (lanes, at) =>
@@ -163,10 +176,11 @@ async function syncHistory(samples: History) {
   }
 }
 
-/** Start a new connection with no results, so another server's quota never shows. */
+/** Start a new connection with no results and its own server's history, so another server's quota never shows. */
 function syncRevision() {
   const current = connectionRevision();
-  if (useStore.getState().revision !== current) useStore.setState({ revision: current, results: {}, loading: false });
+  if (useStore.getState().revision !== current)
+    useStore.setState({ revision: current, results: {}, history: readHistory(), loading: false });
 }
 
 /** Fetch one credential's quota and record it; returns the samples taken. */
@@ -237,8 +251,10 @@ export function useQuota(): QuotaView {
   const credentials = useCredentials();
   const storeResults = useStore((st) => st.results);
   const storeRevision = useStore((st) => st.revision);
-  const results = storeRevision === connectionRevision() ? storeResults : {};
-  const history = useStore((st) => st.history);
+  const current = storeRevision === connectionRevision();
+  const results = current ? storeResults : {};
+  const storeHistory = useStore((st) => st.history);
+  const history = current ? storeHistory : {};
   const loading = useStore((st) => st.loading);
 
   const active = (credentials.data ?? []).filter((f) => !f.disabled);
