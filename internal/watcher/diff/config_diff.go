@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -569,6 +570,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	// Remote management (never print the key)
 	if oldCfg.RemoteManagement.AllowRemote != newCfg.RemoteManagement.AllowRemote {
 		changes = append(changes, fmt.Sprintf("remote-management.allow-remote: %t -> %t", oldCfg.RemoteManagement.AllowRemote, newCfg.RemoteManagement.AllowRemote))
+	}
+	if !slices.Equal(oldCfg.RemoteManagement.TrustedNetworks, newCfg.RemoteManagement.TrustedNetworks) {
+		changes = append(changes, fmt.Sprintf("remote-management.trusted-networks: %v -> %v", oldCfg.RemoteManagement.TrustedNetworks, newCfg.RemoteManagement.TrustedNetworks))
 	}
 	if oldCfg.RemoteManagement.DisableControlPanel != newCfg.RemoteManagement.DisableControlPanel {
 		changes = append(changes, fmt.Sprintf("remote-management.disable-control-panel: %t -> %t", oldCfg.RemoteManagement.DisableControlPanel, newCfg.RemoteManagement.DisableControlPanel))

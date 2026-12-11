@@ -139,6 +139,15 @@ management:
   # Leave empty to disable the Management API entirely (404 for /v0/management and /v8/management routes).
   secret-key: ""
 
+  # Client IPs or CIDRs that may use the Management API and control panel without the key,
+  # for example a private network you fully control. secret-key must still be set, and remote
+  # clients still need allow-remote: true. Behind a reverse proxy, list the proxy under
+  # server.trusted-proxies so the real client IP is matched. With a loopback trusted proxy, any
+  # local process can claim a trusted IP through X-Forwarded-For.
+  # trusted-networks:
+  #   - "100.64.0.0/10"        # Tailscale IPv4
+  #   - "fd7a:115c:a1e0::/48"  # Tailscale IPv6
+
   # Disable the bundled management control panel asset download and HTTP route when true.
   disable-control-panel: false
 
