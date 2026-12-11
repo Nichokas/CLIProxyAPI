@@ -3,7 +3,7 @@
 // src/core by hand.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 
 const original = path.resolve(process.argv[2] ?? '../original');
 const src = path.join(original, 'src');
@@ -48,6 +48,15 @@ for (const file of seen) {
   const dest = path.join(out, path.relative(src, file));
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.copyFileSync(file, dest);
+}
+const patch = path.resolve('scripts/patches/devin-quota-zero.patch');
+const applied = spawnSync('git', ['apply', '--directory=prox-ui/src/core', patch], {
+  cwd: path.resolve('..'),
+  stdio: 'inherit',
+});
+if (applied.error) throw applied.error;
+if (applied.status !== 0) {
+  console.warn('The Devin quota patch no longer applies. The panel tests verify the upstream decoder.');
 }
 const icons = ['antigravity', 'claude', 'codex', 'copilot', 'devin', 'devin-dark', 'gemini', 'grok', 'grok-dark', 'kimi-dark', 'kimi-light', 'kimi-tile-black', 'kimi-tile-white', 'meta', 'openai-dark', 'openai-light', 'qwen', 'vertex', 'iflow', 'glm', 'deepseek', 'minimax'];
 fs.mkdirSync(path.join(out, 'assets/icons'), { recursive: true });
