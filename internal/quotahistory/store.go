@@ -5,6 +5,7 @@ package quotahistory
 
 import (
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -106,6 +107,11 @@ func (s *Store) mergeLocked(in History) bool {
 	now := s.now()
 	from := now.Add(-Keep).UnixMilli()
 	until := now.Add(futureSkew).UnixMilli()
+	if len(s.series)+len(in) > maxSeries {
+		maps.DeleteFunc(s.series, func(_ string, samples []Sample) bool {
+			return len(samples) == 0 || samples[len(samples)-1].T < from
+		})
+	}
 	changed := false
 	for rawKey, samples := range in {
 		key := strings.TrimSpace(rawKey)

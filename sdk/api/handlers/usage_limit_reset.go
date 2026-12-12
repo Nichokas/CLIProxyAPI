@@ -34,7 +34,7 @@ func alignUsageLimitReset(status int, body []byte, err error, now time.Time) []b
 		return body
 	}
 	errorNode := ojson.GetBytesNoCopy(body, "error")
-	if !errorNode.IsObject() {
+	if !errorNode.IsObject() || (coreauth.IsExplicitSchedulerRejection(err) && errorNode.Get("resets_at").Int() > 0) {
 		return body
 	}
 

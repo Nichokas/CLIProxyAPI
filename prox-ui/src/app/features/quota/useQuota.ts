@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { create } from 'zustand';
 import i18n from '@/i18n';
 import { apiClient } from '@/services/api';
@@ -234,7 +234,7 @@ async function fetchAll(targets: { key: string; file: AuthFileItem; type: QuotaT
       })
     );
   } finally {
-    store.setLoading(false);
+    if (startedOn === connectionRevision()) store.setLoading(false);
   }
   // One sync per batch, so every refresh also picks up what other browsers recorded.
   if (startedOn === connectionRevision()) await syncHistory(taken, startedOn);
@@ -242,6 +242,7 @@ async function fetchAll(targets: { key: string; file: AuthFileItem; type: QuotaT
 
 export interface QuotaView {
   entries: QuotaEntry[];
+  fileNames: string[];
   history: History;
   loading: boolean;
   credentialsError: string | null;
@@ -260,15 +261,16 @@ export function useQuota(): QuotaView {
   const history = current ? storeHistory : {};
   const loading = useStore((st) => st.loading);
 
-  const active = (credentials.data ?? []).filter((f) => !f.disabled);
-  const kiro = active.filter(isKiroFile);
-  const targets = [
-    ...classifyQuotaFiles(active.filter((f) => !isKiroFile(f))),
-    ...kiro.map((file) => ({ file, type: 'kiro' as const })),
-  ].map(({ file, type }) => ({ key: getQuotaCacheKey(file), file, type }));
-  const targetKey = targets.map((t) => t.key).join('|');
+  const targets = useMemo(() => {
+    const active = (credentials.data ?? []).filter((file) => !file.disabled);
+    return [
+      ...classifyQuotaFiles(active.filter((file) => !isKiroFile(file))),
+      ...active.filter(isKiroFile).map((file) => ({ file, type: 'kiro' as const })),
+    ].map(({ file, type }) => ({ key: getQuotaCacheKey(file), file, type }));
+  }, [credentials.data]);
+  const fileNames = useMemo(() => [...new Set(targets.map(({ file }) => file.name))], [targets]);
+  const lastRead = useRef<typeof targets | null>(null);
 
-  const refreshAll = useCallback(() => void fetchAll(targets), [targetKey]);
   const refreshOne = useCallback(
     (key: string) => {
       const target = targets.find((t) => t.key === key);
@@ -276,23 +278,26 @@ export function useQuota(): QuotaView {
       const startedOn = connectionRevision();
       void fetchOne(target.key, target.file, target.type, startedOn).then((samples) => syncHistory(samples, startedOn));
     },
-    [targetKey]
+    [targets]
   );
 
   useEffect(() => {
-    if (targets.length === 0) return;
     syncRevision();
+    if ((loading && current) || lastRead.current === targets) return;
+    const refreshed = lastRead.current !== null;
+    lastRead.current = targets;
+    if (targets.length === 0) return;
     const results = useStore.getState().results;
-    const missing = targets.filter((t) => !results[t.key]);
-    if (missing.length) void fetchAll(missing);
+    const pending = refreshed ? targets : targets.filter((target) => !results[target.key]);
+    if (pending.length) void fetchAll(pending);
     else if (uploadedOn !== connectionRevision()) void syncHistory({}, connectionRevision());
-    const timer = window.setInterval(refreshAll, AUTO_REFRESH_MS);
-    window.addEventListener('prox:refresh', refreshAll);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('prox:refresh', refreshAll);
-    };
-  }, [targetKey]);
+  }, [targets, loading, current]);
+
+  useEffect(() => {
+    if (targets.length === 0) return;
+    const timer = window.setInterval(() => void fetchAll(targets), AUTO_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [targets]);
 
   const entries = targets.map(
     (t): QuotaEntry => {
@@ -300,7 +305,15 @@ export function useQuota(): QuotaView {
       return hit ? { ...hit, file: t.file } : { ...t, status: 'idle' };
     }
   );
-  return { entries, history, loading, credentialsError: credentials.error, refreshAll, refreshOne };
+  return {
+    entries,
+    fileNames,
+    history,
+    loading: credentials.loading || loading,
+    credentialsError: credentials.error,
+    refreshAll: credentials.refresh,
+    refreshOne,
+  };
 }
 
 /** The credential's note, else its email or file name, masked unless `showEmails`. */

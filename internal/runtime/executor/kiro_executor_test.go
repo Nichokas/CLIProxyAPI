@@ -17,6 +17,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	kiroauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/kiro"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
@@ -282,27 +283,106 @@ func TestKiroRuntimeURLBuilderIDUsesCodeWhisperer(t *testing.T) {
 	}
 }
 
-func TestKiroExecutorToolCallCutOffIsAnError(t *testing.T) {
-	server, _ := newKiroTestServer(t, func(_ int, w http.ResponseWriter) {
-		_, _ = w.Write(kiroTestFrame("toolUseEvent", `{"toolUseId":"tu1","name":"read_file","input":"{\"pa"}`))
-	})
-	auth := newKiroTestAuth(server.URL, "social")
-	req := cliproxyexecutor.Request{Model: "claude-sonnet-5", Payload: []byte(kiroTestClaudeRequest)}
-	var se statusErr
-	if _, err := NewKiroExecutor(&config.Config{}).Execute(context.Background(), auth, req, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude}); !errors.As(err, &se) || se.StatusCode() != http.StatusBadGateway {
-		t.Fatalf("non-stream error = %v, want 502", err)
+func TestKiroFailoverBeforeContent(t *testing.T) {
+	for name, frames := range map[string][][]byte{
+		"throttle":      {kiroTestFrame("meteringEvent", `{"usage":0.25}`), kiroTestFrame("throttlingError", `{"message":"slow down"}`)},
+		"metadata only": {kiroTestFrame("metadataEvent", `{"tokenUsage":{"uncachedInputTokens":10}}`)},
+		"invalid tool":  {kiroTestFrame("toolUseEvent", `{"toolUseId":"one","name":"read","input":"{","stop":true}`)},
+	} {
+		t.Run(name, func(t *testing.T) { checkKiroFailover(t, frames) })
 	}
-	result, err := NewKiroExecutor(&config.Config{}).ExecuteStream(context.Background(), auth, req, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Stream: true})
+}
+
+func checkKiroFailover(t *testing.T, frames [][]byte) {
+	t.Helper()
+	limited, capture := newKiroTestServer(t, func(_ int, writer http.ResponseWriter) {
+		for _, frame := range frames {
+			_, _ = writer.Write(frame)
+		}
+	})
+	working, _ := newKiroTestServer(t, nil)
+	manager := cliproxyauth.NewManager(nil, nil, nil)
+	manager.RegisterExecutor(NewKiroExecutor(&config.Config{}))
+	req := cliproxyexecutor.Request{Model: "claude-sonnet-5", Payload: []byte(kiroTestClaudeRequest)}
+	for priority, server := range map[string]*httptest.Server{"100": limited, "0": working} {
+		auth := newKiroTestAuth(server.URL, "social")
+		auth.ID = "kiro-failover-" + priority
+		auth.Status = cliproxyauth.StatusActive
+		auth.Attributes["priority"] = priority
+		if _, err := manager.Register(t.Context(), auth); err != nil {
+			t.Fatal(err)
+		}
+		registry.GetGlobalRegistry().RegisterClient(auth.ID, "kiro", []*registry.ModelInfo{{ID: req.Model}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+	}
+	result, err := manager.ExecuteStream(t.Context(), []string{"kiro"}, req, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Stream: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var streamErr error
+	var payload strings.Builder
 	for chunk := range result.Chunks {
 		if chunk.Err != nil {
-			streamErr = chunk.Err
+			t.Fatal(chunk.Err)
 		}
+		payload.Write(chunk.Payload)
 	}
-	if !errors.As(streamErr, &se) || se.StatusCode() != http.StatusBadGateway {
-		t.Fatalf("stream error = %v, want 502", streamErr)
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	if len(capture.bodies) == 0 || !strings.Contains(payload.String(), "Hello") || strings.Count(payload.String(), "event: message_start") != 1 {
+		t.Fatalf("preferred requests = %d, reply = %s", len(capture.bodies), payload.String())
+	}
+}
+
+func TestKiroExecutorIncompleteResponses(t *testing.T) {
+	metadata := kiroTestFrame("metadataEvent", `{"tokenUsage":{"uncachedInputTokens":10}}`)
+	tool := kiroTestFrame("toolUseEvent", `{"toolUseId":"tu1","name":"read_file","input":"{\"pa"}`)
+	for _, test := range []struct {
+		name    string
+		frames  [][]byte
+		status  int
+		started bool
+	}{
+		{"empty", nil, 502, false},
+		{"usage only", [][]byte{metadata}, 502, false},
+		{"empty end turn", [][]byte{kiroTestFrame("metadataEvent", `{"stopReason":"END_TURN"}`)}, 502, false},
+		{"internal error", [][]byte{kiroTestFrame("metadataEvent", `{"stopReason":"INTERNAL_ERROR"}`)}, 502, false},
+		{"late internal error", [][]byte{kiroTestFrame("assistantResponseEvent", `{"content":"partial"}`), kiroTestFrame("metadataEvent", `{"stopReason":"INTERNAL_ERROR"}`)}, 502, true},
+		{"malformed", [][]byte{kiroTestFrame("assistantResponseEvent", `{"content":"partial"`)}, 502, false},
+		{"tool cut off", [][]byte{tool}, 502, false},
+		{"tool interrupted", [][]byte{tool, kiroTestFrame("assistantResponseEvent", `{"content":"oops"}`)}, 502, false},
+		{"invalid tool arguments", [][]byte{tool, kiroTestFrame("toolUseEvent", `{"stop":true}`)}, 502, false},
+		{"text then incomplete tool", [][]byte{kiroTestFrame("assistantResponseEvent", `{"content":"partial"}`), tool}, 502, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, _ := newKiroTestServer(t, func(_ int, writer http.ResponseWriter) {
+				for _, frame := range test.frames {
+					_, _ = writer.Write(frame)
+				}
+			})
+			auth := newKiroTestAuth(server.URL, "social")
+			req := cliproxyexecutor.Request{Model: "claude-sonnet-5", Payload: []byte(kiroTestClaudeRequest)}
+			executor := NewKiroExecutor(&config.Config{})
+			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude}
+			var status statusErr
+			if _, err := executor.Execute(t.Context(), auth, req, opts); !errors.As(err, &status) || status.StatusCode() != test.status {
+				t.Errorf("non-stream error = %v, want %d", err, test.status)
+			}
+			opts.Stream = true
+			result, err := executor.ExecuteStream(t.Context(), auth, req, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload bytes.Buffer
+			for chunk := range result.Chunks {
+				payload.Write(chunk.Payload)
+				err = chunk.Err
+			}
+			if !errors.As(err, &status) || status.StatusCode() != test.status {
+				t.Errorf("terminal stream error = %v, want %d", err, test.status)
+			}
+			if (payload.Len() > 0) != test.started || strings.Contains(payload.String(), "message_stop") {
+				t.Errorf("unexpected output before failure: %s", payload.String())
+			}
+		})
 	}
 }

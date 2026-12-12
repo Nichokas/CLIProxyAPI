@@ -331,10 +331,7 @@ func kiroStatusErr(status int, upstream *helps.KiroUpstreamError, retryAfter str
 	return out
 }
 
-// errKiroToolCutOff is a stream that ended inside a tool call's arguments.
-var errKiroToolCutOff = statusErr{code: http.StatusBadGateway, msg: "kiro stream ended inside a tool call", streamTruncated: true}
-
-func kiroStreamErr(err error) error {
+func kiroStreamErr(err error, started bool) error {
 	var upstream *helps.KiroUpstreamError
 	if errors.As(err, &upstream) {
 		return kiroStatusErr(0, upstream, "")
@@ -342,7 +339,42 @@ func kiroStreamErr(err error) error {
 	if errors.Is(err, io.ErrUnexpectedEOF) {
 		return statusErr{code: http.StatusBadGateway, msg: "kiro stream ended inside an event frame", cause: err, streamTruncated: true}
 	}
-	return err
+	truncated := errors.Is(err, helps.ErrKiroToolCutOff) || (started && errors.Is(err, helps.ErrKiroEmptyResponse))
+	return statusErr{code: http.StatusBadGateway, msg: err.Error(), cause: err, streamTruncated: truncated}
+}
+
+func (e *KiroExecutor) readResponse(ctx context.Context, body io.Reader, conv *helps.KiroClaudeConverter, baseModel string, emit func([][]byte) bool) error {
+	reader := helps.NewKiroEventReader(body)
+	started := false
+	for {
+		frame, err := reader.Next()
+		var events [][]byte
+		done := errors.Is(err, io.EOF)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case done:
+			events, err = conv.Finish(kiroOutputEstimator(baseModel))
+		case err == nil:
+			helps.AppendAPIResponseChunk(ctx, e.cfg, frame.Payload)
+			events, err = conv.Handle(frame)
+		}
+		if err != nil {
+			return kiroStreamErr(err, started)
+		}
+		if emit != nil && len(events) > 0 {
+			if !started {
+				events = append(conv.Start(), events...)
+				started = true
+			}
+			if !emit(events) {
+				return ctx.Err()
+			}
+		}
+		if done {
+			return nil
+		}
+	}
 }
 
 func kiroOutputEstimator(model string) func(string) int64 {
@@ -393,24 +425,9 @@ func (e *KiroExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
 	}()
 
 	conv := helps.NewKiroClaudeConverter(req.Model, p.inputTokens)
-	reader := helps.NewKiroEventReader(httpResp.Body)
-	for {
-		ev, errNext := reader.Next()
-		if errors.Is(errNext, io.EOF) {
-			break
-		}
-		if errNext != nil {
-			return resp, kiroStreamErr(errNext)
-		}
-		helps.AppendAPIResponseChunk(ctx, e.cfg, ev.Payload)
-		if _, errEvent := conv.Handle(ev); errEvent != nil {
-			return resp, kiroStreamErr(errEvent)
-		}
+	if errRead := e.readResponse(ctx, httpResp.Body, conv, p.baseModel, nil); errRead != nil {
+		return resp, errRead
 	}
-	if conv.UnfinishedToolUse() {
-		return resp, errKiroToolCutOff
-	}
-	conv.Finish(kiroOutputEstimator(p.baseModel))
 	message, err := conv.Message()
 	if err != nil {
 		return resp, err
@@ -470,58 +487,14 @@ func (e *KiroExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 			}
 			return true
 		}
-		fail := func(errStream error) {
+		conv := helps.NewKiroClaudeConverter(req.Model, p.inputTokens)
+		if errStream := e.readResponse(ctx, httpResp.Body, conv, p.baseModel, emit); errStream != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errStream)
 			reporter.PublishFailure(ctx, errStream)
 			select {
 			case out <- cliproxyexecutor.StreamChunk{Err: errStream}:
 			case <-ctx.Done():
 			}
-		}
-
-		conv := helps.NewKiroClaudeConverter(req.Model, p.inputTokens)
-		// message_start waits for the first good upstream frame, so an error sent
-		// right after HTTP 200 still reaches the conductor before any payload and
-		// can be retried or refreshed.
-		started := false
-		start := func() bool {
-			if started {
-				return true
-			}
-			started = true
-			return emit(conv.Start())
-		}
-		reader := helps.NewKiroEventReader(httpResp.Body)
-		for {
-			ev, errNext := reader.Next()
-			if errors.Is(errNext, io.EOF) {
-				break
-			}
-			if errNext != nil {
-				if errCtx := ctx.Err(); errCtx != nil {
-					reporter.PublishFailure(ctx, errCtx)
-					return
-				}
-				fail(kiroStreamErr(errNext))
-				return
-			}
-			helps.AppendAPIResponseChunk(ctx, e.cfg, ev.Payload)
-			events, errEvent := conv.Handle(ev)
-			if errEvent != nil {
-				fail(kiroStreamErr(errEvent))
-				return
-			}
-			if !start() || !emit(events) {
-				reporter.PublishFailure(ctx, ctx.Err())
-				return
-			}
-		}
-		if conv.UnfinishedToolUse() {
-			fail(errKiroToolCutOff)
-			return
-		}
-		if !start() || !emit(conv.Finish(kiroOutputEstimator(p.baseModel))) {
-			reporter.PublishFailure(ctx, ctx.Err())
 			return
 		}
 		reporter.Publish(ctx, kiroUsageDetail(conv.Usage()))

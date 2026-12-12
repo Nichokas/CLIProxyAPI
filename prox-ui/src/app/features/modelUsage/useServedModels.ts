@@ -1,63 +1,41 @@
-import { useEffect } from 'react';
-import { create } from 'zustand';
+import { useEffect, useMemo, useState } from 'react';
 import { authFilesApi } from '@/services/api';
-import { errorMessage } from '~/lib/resource';
-
-export type Served =
-  | { status: 'loading' }
-  | { status: 'error'; error: string }
-  | { status: 'ready'; models: string[] };
-
-interface ServedStore {
-  byName: Record<string, Served>;
-  set: (name: string, served: Served) => void;
-}
-
-const useStore = create<ServedStore>((set) => ({
-  byName: {},
-  set: (name, served) => set((st) => ({ byName: { ...st.byName, [name]: served } })),
-}));
+import { connectionRevision } from '~/lib/resource';
 
 const CONCURRENCY = 4;
+const empty: Record<string, string[]> = Object.create(null);
 
-async function load(names: readonly string[]) {
-  const { set } = useStore.getState();
-  for (const name of names) set(name, { status: 'loading' });
-  const queue = [...names];
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-      for (let name = queue.shift(); name; name = queue.shift()) {
-        try {
-          const models = await authFilesApi.getModelsForAuthFile(name);
-          set(name, { status: 'ready', models: models.map((model) => model.id).filter(Boolean) });
-        } catch (error) {
-          set(name, { status: 'error', error: errorMessage(error) });
-        }
-      }
-    })
-  );
-}
-
-/** Model ids each credential file serves, from GET /credentials/models, cached per session. */
-export function useServedModels(names: readonly string[]): Record<string, Served> {
-  const byName = useStore((st) => st.byName);
-  const key = [...new Set(names)].sort().join('|');
+export function useServedModels(files: readonly string[]) {
+  const revision = connectionRevision();
+  const batch = useMemo(() => ({ revision, files }), [revision, files]);
+  const [results, setResults] = useState<{ batch: typeof batch; byFile: Record<string, string[]>; failed: number }>();
 
   useEffect(() => {
-    const unique = key ? key.split('|') : [];
-    const known = useStore.getState().byName;
-    const missing = unique.filter((name) => !known[name]);
-    if (missing.length) void load(missing);
-    const reload = () => void load(unique);
-    window.addEventListener('prox:refresh', reload);
-    return () => window.removeEventListener('prox:refresh', reload);
-  }, [key]);
+    const queue = batch.files.values();
+    const byFile: Record<string, string[]> = Object.create(null);
+    let failed = 0;
+    let active = true;
+    const current = () => active && batch.revision === connectionRevision();
+    const worker = async () => {
+      for (const name of queue) {
+        if (!current()) return;
+        try {
+          const list = await authFilesApi.getModelsForAuthFile(name);
+          byFile[name] = list.map((model) => model.id).filter(Boolean);
+        } catch {
+          failed++;
+        }
+        if (!current()) return;
+        setResults({ batch, byFile: Object.assign(Object.create(null), byFile), failed });
+      }
+    };
+    const count = Math.min(CONCURRENCY, batch.files.length);
+    for (let index = 0; index < count; index++) void worker();
+    return () => {
+      active = false;
+    };
+  }, [batch]);
 
-  return byName;
+  const { byFile, failed } = results?.batch === batch ? results : { byFile: empty, failed: 0 };
+  return { byFile, loading: Object.keys(byFile).length + failed < files.length, failed };
 }
-
-/** Ready model lists only, keyed by file name, for matching. */
-export const readyModels = (byName: Readonly<Record<string, Served>>): Record<string, string[]> =>
-  Object.fromEntries(
-    Object.entries(byName).flatMap(([name, served]) => (served.status === 'ready' ? [[name, served.models]] : []))
-  );
