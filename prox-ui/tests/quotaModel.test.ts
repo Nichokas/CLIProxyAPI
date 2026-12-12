@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { buildTimelineLanes } from '../src/core/features/quota/quotaTimelineModel';
+import { readDevinQuotaResponse } from '../src/core/services/api/devinQuota';
 import {
   HOUR_MS,
   appendSample,
@@ -18,6 +20,59 @@ const account = (over: Partial<Account> = {}): Account => ({
   resetAtMs: now + 10 * HOUR_MS,
   periodHours: 168,
   ...over,
+});
+
+describe('Devin quota windows', () => {
+  const dailyReset = '1797062400';
+  const weeklyReset = '1797148800';
+  const readStatus = (planStatus: Record<string, unknown>) =>
+    readDevinQuotaResponse({ userStatus: { planStatus } }, now);
+  const devinLane = (weeklyFields: Record<string, unknown> = {}) => {
+    const data = readStatus({
+      dailyQuotaRemainingPercent: 100,
+      dailyQuotaResetAtUnix: dailyReset,
+      weeklyQuotaResetAtUnix: weeklyReset,
+      ...weeklyFields,
+    });
+    const quota = { ...data, status: 'success' };
+    return buildTimelineLanes({
+      name: 'devin',
+      displayName: 'Devin',
+      provider: 'devin',
+      quota,
+      maxPeriodHours: 24 * 14,
+    })[0];
+  };
+
+  test('shows exhausted weekly quota when Devin omits the zero percentage', () => {
+    expect(devinLane()).toMatchObject({
+      remaining: 0,
+      anchorMs: Number(weeklyReset) * 1000,
+      periodHours: 168,
+    });
+  });
+
+  test.each([0, 64])('keeps a reported weekly percentage of %i', (remaining) => {
+    expect(devinLane({ weeklyQuotaRemainingPercent: remaining })).toMatchObject({
+      remaining,
+      anchorMs: Number(weeklyReset) * 1000,
+      periodHours: 168,
+    });
+  });
+
+  test.each([null, 'unknown', 101])('leaves a malformed weekly percentage of %p unknown', (value) => {
+    expect(devinLane({ weeklyQuotaRemainingPercent: value })).toMatchObject({
+      remaining: null,
+      anchorMs: Number(weeklyReset) * 1000,
+      periodHours: 168,
+    });
+  });
+
+  test('defaults only an omitted percentage with a valid reset in the same window', () => {
+    const quota = readStatus({ dailyQuotaResetAtUnix: dailyReset, weeklyQuotaResetAtUnix: 'unknown' });
+    expect(quota.windows.map(({ remainingPercent }) => remainingPercent)).toEqual([0, null]);
+    expect(readStatus({}).observedAtMs).toBeNull();
+  });
 });
 
 describe('burnRate', () => {
