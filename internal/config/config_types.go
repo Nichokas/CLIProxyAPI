@@ -796,6 +796,10 @@ type RemoteManagement struct {
 	AllowRemote bool `yaml:"allow-remote"`
 	// SecretKey is the management key (plaintext or bcrypt hashed). YAML key intentionally 'secret-key'.
 	SecretKey string `yaml:"secret-key"`
+	// TrustedNetworks lists client IPs or CIDRs that may call the management API without the key,
+	// such as a private network. A secret-key must still be configured, and remote clients still
+	// need allow-remote. Behind a reverse proxy, also set trusted-proxies so the real client IP is used.
+	TrustedNetworks []string `yaml:"trusted-networks,omitempty"`
 	// DisableControlPanel skips serving and syncing the bundled management UI when true.
 	DisableControlPanel bool `yaml:"disable-control-panel"`
 	// DisableAutoUpdatePanel disables automatic periodic background updates of the management panel asset from GitHub.

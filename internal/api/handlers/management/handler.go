@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -388,9 +389,10 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 }
 
 type managementAuthConfig struct {
-	allowRemote bool
-	secretHash  string
-	serverID    string
+	allowRemote     bool
+	secretHash      string
+	serverID        string
+	trustedNetworks []string
 }
 
 func (h *Handler) managementAuthSnapshot() managementAuthConfig {
@@ -403,10 +405,31 @@ func (h *Handler) managementAuthSnapshot() managementAuthConfig {
 		return managementAuthConfig{}
 	}
 	return managementAuthConfig{
-		allowRemote: h.cfg.RemoteManagement.AllowRemote,
-		secretHash:  h.cfg.RemoteManagement.SecretKey,
-		serverID:    h.cfg.ServerID,
+		allowRemote:     h.cfg.RemoteManagement.AllowRemote,
+		secretHash:      h.cfg.RemoteManagement.SecretKey,
+		serverID:        h.cfg.ServerID,
+		trustedNetworks: h.cfg.RemoteManagement.TrustedNetworks,
 	}
+}
+
+// inTrustedNetwork reports whether clientIP matches an entry of management.trusted-networks.
+func inTrustedNetwork(clientIP string, networks []string) bool {
+	ip := net.ParseIP(clientIP)
+	if ip == nil {
+		return false
+	}
+	for _, entry := range networks {
+		if exact := net.ParseIP(entry); exact != nil {
+			if exact.Equal(ip) {
+				return true
+			}
+			continue
+		}
+		if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // AuthenticateManagementKey verifies the provided management key for the given client.
@@ -474,8 +497,14 @@ func (h *Handler) authenticateManagementKey(cfg managementAuthConfig, clientIP s
 		return false, http.StatusForbidden, "remote management key not set"
 	}
 
+	if inTrustedNetwork(clientIP, cfg.trustedNetworks) {
+		reset()
+		return true, 0, ""
+	}
+
+	// A missing key is not a guess, so it does not count toward the IP ban. This lets the
+	// panel check whether it can connect without a key without locking the client out.
 	if provided == "" {
-		fail()
 		return false, http.StatusUnauthorized, "missing management key"
 	}
 

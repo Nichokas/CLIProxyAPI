@@ -37,14 +37,22 @@ interface AuthStoreState extends AuthState {
 let restoreSessionPromise: Promise<boolean> | null = null;
 
 /**
- * 自动登录的前提：上次登录时勾选了记住密码且未登出（isLoggedIn 标记），并且保存了密钥。
- * restoreSession 与 hasRestorableSession 共用此判断，保证"显示启动画面"与"真的去自动登录"一致。
+ * Auto login needs a remembered, not logged-out session (the isLoggedIn flag) and a saved key.
+ * restoreSession and hasRestorableSession share this check so the splash screen matches what
+ * restoreSession actually tries.
  */
 export const shouldAttemptAutoLogin = (
   wasLoggedIn: boolean,
   apiBase: string,
   managementKey: string
 ): boolean => wasLoggedIn && Boolean(apiBase) && Boolean(managementKey);
+
+/**
+ * Without a saved key, try connecting with no key first. A server that lists this client under
+ * management.trusted-networks accepts it; any other server answers 401 and the form is shown.
+ */
+export const shouldTryKeylessLogin = (apiBase: string, managementKey: string): boolean =>
+  Boolean(apiBase) && !managementKey;
 
 export const useAuthStore = create<AuthStoreState>()(
   persist(
@@ -96,6 +104,15 @@ export const useAuthStore = create<AuthStoreState>()(
             }
           }
 
+          if (shouldTryKeylessLogin(resolvedBase, resolvedKey)) {
+            try {
+              await get().login({ apiBase: resolvedBase, managementKey: '', rememberPassword: false });
+              return true;
+            } catch {
+              return false;
+            }
+          }
+
           return false;
         })();
 
@@ -105,9 +122,12 @@ export const useAuthStore = create<AuthStoreState>()(
       hasRestorableSession: () => {
         const wasLoggedIn = optionalLocalStorage.getItem('isLoggedIn') === 'true';
         const { apiBase, managementKey } = get();
-        // 与 restoreSession 相同：地址总能回退到当前访问地址，因此只需地址非空的占位判断
+        // Same fallback as restoreSession: the address can always fall back to the current page.
         const base = apiBase || detectApiBaseFromLocation();
-        return shouldAttemptAutoLogin(wasLoggedIn, base, managementKey);
+        return (
+          shouldAttemptAutoLogin(wasLoggedIn, base, managementKey) ||
+          shouldTryKeylessLogin(base, managementKey)
+        );
       },
 
       // 登录
