@@ -2,6 +2,7 @@ package quotahistory
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -63,6 +64,33 @@ func TestSnapshotExpiresOldSamples(t *testing.T) {
 	}
 	if len(got["b"]) != 1 {
 		t.Fatalf("live series lost: %v", got)
+	}
+}
+
+func TestFirstReadingAfterHistoryFillsAndExpires(t *testing.T) {
+	now := base
+	store := newTestStore(&now)
+	full := History{}
+	for index := range maxSeries {
+		full[strconv.Itoa(index)] = []Sample{{T: ms(now), R: 50}}
+	}
+	store.Merge(full)
+	now = now.Add(Keep + time.Millisecond)
+	path := filepath.Join(t.TempDir(), "history.dat")
+	if err := store.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	reading := Sample{T: ms(now), R: 75}
+	store.Merge(History{"new": {reading}})
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newTestStore(&now)
+	if err := reloaded.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(); len(got) != 1 || len(got["new"]) != 1 || got["new"][0] != reading {
+		t.Fatalf("expected only the new reading, got %v", got)
 	}
 }
 

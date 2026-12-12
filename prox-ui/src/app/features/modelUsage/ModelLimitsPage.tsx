@@ -19,7 +19,7 @@ import {
   type GroupMember,
   type ModelGroup,
 } from './logic';
-import { readyModels, useServedModels } from './useServedModels';
+import { useServedModels } from './useServedModels';
 import s from './ModelLimitsPage.module.css';
 
 const useModelGroups = createResource(modelGroupsApi.list);
@@ -43,11 +43,14 @@ export function ModelLimitsPage() {
   const [saving, setSaving] = useState(false);
   const [showEmails, setShowEmails] = useState(false);
 
-  const fileNames = useMemo(() => quota.entries.map((e) => e.file.name), [quota.entries]);
-  const served = useServedModels(fileNames);
-  const servedByFile = useMemo(() => readyModels(served), [served]);
-  const servedLoading = fileNames.some((n) => !served[n] || served[n].status === 'loading');
-  const servedFailed = [...new Set(fileNames)].filter((n) => served[n]?.status === 'error');
+  const { byFile: servedByFile, loading: servedLoading, failed: servedFailed, refresh: refreshModels } =
+    useServedModels(quota.entries.map((entry) => entry.file.name));
+
+  const refreshLimits = () => {
+    refreshModels();
+    quota.refreshAll();
+  };
+  const refreshing = quota.loading || servedLoading;
 
   const list = groups.data;
   const suggestions = useMemo(
@@ -118,16 +121,16 @@ export function ModelLimitsPage() {
             <Button icon={showEmails ? 'eyeOff' : 'eye'} onClick={() => setShowEmails((v) => !v)}>
               {showEmails ? 'Hide emails' : 'Show emails'}
             </Button>
-            <Button variant="primary" onClick={quota.refreshAll} disabled={quota.loading}>
-              {quota.loading ? <Spinner /> : <Icon name="refresh" size={16} />}
-              {quota.loading ? 'Refreshing…' : 'Refresh limits'}
+            <Button variant="primary" onClick={refreshLimits} disabled={refreshing}>
+              {refreshing ? <Spinner /> : <Icon name="refresh" size={16} />}
+              {refreshing ? 'Refreshing…' : 'Refresh limits'}
             </Button>
           </>
         }
       />
       <p className={s.subtitle}>
-        Subscription limits of every account that can serve a model, merged into one pool. For example Claude Opus 5.5
-        through Kiro, Claude Code and Devin.
+        We average the percentages shown below. Each primary window counts equally, regardless of plan size.
+        Missing readings don’t count. A shorter limit can still block requests.
       </p>
 
       {groups.error && (
@@ -191,10 +194,10 @@ export function ModelLimitsPage() {
                 ))}
               </div>
             )}
-            {servedFailed.length > 0 && (
+            {servedFailed > 0 && (
               <p className={s.hint}>
-                Could not read the served models of {servedFailed.length}{' '}
-                {servedFailed.length === 1 ? 'credential' : 'credentials'}; they are left out.
+                Could not read the served models of {servedFailed}{' '}
+                {servedFailed === 1 ? 'credential' : 'credentials'}; they are left out.
               </p>
             )}
           </section>
@@ -253,10 +256,10 @@ function GroupCard({ group, members, history, labelOf, now, matching, onDelete, 
   const loading = matching || members.some((m) => m.entry.status === 'loading' || m.entry.status === 'idle');
 
   return (
-    <section className={q.card}>
+    <section className={cx(q.card, s.group)}>
       <div className={q.cardTop}>
         <div>
-          <div className={q.cardTitle}>
+          <div className={cx(q.cardTitle, s.groupTitle)}>
             <span className={q.cardName}>{group.name}</span>
             <span className={s.patterns}>
               {groupPatterns(group).map((pattern) => (
@@ -265,14 +268,12 @@ function GroupCard({ group, members, history, labelOf, now, matching, onDelete, 
             </span>
             {loading && <Spinner size={12} />}
           </div>
-          <div className={q.hero}>
-            <span className={cx(q.heroValue, 'tnum')}>{pool.measured ? (pool.current / 100).toFixed(1) : '—'}</span>
-            <span className={q.heroOf}>
-              of {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'} left
+          <div className={cx(q.hero, s.average)}>
+            <span className={cx(q.heroValue, 'tnum')}>
+              {pool.measured ? `${(pool.current / pool.measured).toFixed(1)}%` : '—'}
             </span>
-            {pool.measured < accounts.length && (
-              <span className={q.heroNote}>{accounts.length - pool.measured} not reported</span>
-            )}
+            <span className={q.heroOf}>average remaining</span>
+            <span className={q.heroNote}>{pool.measured} of {accounts.length} reported</span>
           </div>
           {providers.length > 0 && (
             <div className={s.providers}>
@@ -293,7 +294,7 @@ function GroupCard({ group, members, history, labelOf, now, matching, onDelete, 
               value={
                 pool.nextReset ? (
                   <>
-                    <strong>+{(pool.nextReset.delta / 100).toFixed(1)}</strong> {fmtWeekdayTime(pool.nextReset.t)}
+                    <strong>+{(pool.nextReset.delta / pool.measured).toFixed(1)} pts</strong> {fmtWeekdayTime(pool.nextReset.t)}
                   </>
                 ) : Number.isFinite(earliestReset) ? (
                   fmtDateTime(earliestReset)
@@ -314,7 +315,10 @@ function GroupCard({ group, members, history, labelOf, now, matching, onDelete, 
                       : fmtDateTime(pool.emptyAt)
               }
             />
-            <Stat label={`Burn, last ${BURN_WINDOW_HOURS}h`} value={`${pool.burnPerHour.toFixed(1)}%/h`} />
+            <Stat
+              label={`Burn, last ${BURN_WINDOW_HOURS}h`}
+              value={pool.measured ? `${(pool.burnPerHour / pool.measured).toFixed(1)} pts/h` : '—'}
+            />
           </dl>
         </div>
       </div>

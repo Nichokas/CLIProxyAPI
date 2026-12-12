@@ -26,7 +26,7 @@ const usageLimitResetDriftSeconds = 60
 //   - once every credential was cooling down, the model_cooldown body had no
 //     type or resets_at, so clients retried and failed with a bare 429.
 func alignUsageLimitReset(status int, body []byte, err error, now time.Time) []byte {
-	if status != http.StatusTooManyRequests || err == nil || !ojson.ValidBytes(body) {
+	if status != http.StatusTooManyRequests || err == nil || coreauth.IsExplicitSchedulerRejection(err) || !ojson.ValidBytes(body) {
 		return body
 	}
 	retryAfter, errParse := strconv.Atoi(strings.TrimSpace(coreauth.SafeResponseHeaders(err).Get("Retry-After")))

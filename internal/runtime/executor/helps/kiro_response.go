@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -70,6 +71,7 @@ const (
 	kiroBlockText
 	kiroBlockThinking
 	kiroBlockToolUse
+	kiroBlockInvalidTool
 )
 
 // kiroClaudeBlock mirrors one Claude content block for the non-stream message.
@@ -95,7 +97,6 @@ type KiroClaudeConverter struct {
 
 	blocks     []*kiroClaudeBlock
 	open       kiroBlockKind
-	openToolID string
 	sawToolUse bool
 	stopReason string
 	output     strings.Builder
@@ -138,14 +139,33 @@ func (c *KiroClaudeConverter) Handle(ev KiroEvent) ([][]byte, error) {
 		upstream.Type = alias
 		return nil, upstream
 	}
+	switch ev.EventType {
+	case "assistantResponseEvent", "reasoningContentEvent", "toolUseEvent":
+		if c.open == kiroBlockInvalidTool {
+			return nil, errKiroInvalidInput
+		}
+	case "metadataEvent", "invalidStateEvent":
+	default:
+		return nil, nil
+	}
 	p := ojson.ParseBytes(ev.Payload)
+	if !p.IsObject() || !ojson.ValidBytes(ev.Payload) {
+		return nil, fmt.Errorf("kiro: malformed %s", ev.EventType)
+	}
 	switch ev.EventType {
 	case "assistantResponseEvent":
-		return c.text(p.Get("content").String()), nil
+		text := p.Get("content").String()
+		if c.open == kiroBlockToolUse && text != "" {
+			return nil, ErrKiroToolCutOff
+		}
+		return c.text(text), nil
 	case "reasoningContentEvent":
+		if c.open == kiroBlockToolUse && (p.Get("text").String() != "" || p.Get("redactedContent").String() != "") {
+			return nil, ErrKiroToolCutOff
+		}
 		return c.reasoning(p), nil
 	case "toolUseEvent":
-		return c.toolUse(p), nil
+		return c.toolUse(p)
 	case "metadataEvent":
 		if tu := p.Get("tokenUsage"); tu.Exists() {
 			c.usage = KiroUsage{
@@ -157,6 +177,9 @@ func (c *KiroClaudeConverter) Handle(ev KiroEvent) ([][]byte, error) {
 			}
 		}
 		if reason := p.Get("stopReason").String(); reason != "" {
+			if strings.EqualFold(reason, "INTERNAL_ERROR") {
+				return nil, errors.New("kiro: upstream internal error")
+			}
 			c.stopReason = normalizeKiroStopReason(reason)
 		}
 	case "invalidStateEvent":
@@ -210,26 +233,31 @@ func (c *KiroClaudeConverter) reasoning(p ojson.Result) [][]byte {
 	return out
 }
 
-func (c *KiroClaudeConverter) toolUse(p ojson.Result) [][]byte {
+func (c *KiroClaudeConverter) toolUse(p ojson.Result) ([][]byte, error) {
 	var out [][]byte
 	id, name := p.Get("toolUseId").String(), p.Get("name").String()
-	if id != "" && (c.open != kiroBlockToolUse || id != c.openToolID) {
+	if c.open == kiroBlockToolUse {
+		if id != "" && id != c.current().ID {
+			return nil, ErrKiroToolCutOff
+		}
+	} else {
+		if id == "" || name == "" {
+			return nil, errors.New("kiro: missing tool id or name")
+		}
 		out = append(out, c.closeBlock()...)
 		c.blocks = append(c.blocks, &kiroClaudeBlock{Type: "tool_use", ID: id, Name: name})
-		c.open, c.openToolID, c.sawToolUse = kiroBlockToolUse, id, true
+		c.open, c.sawToolUse = kiroBlockToolUse, true
 		out = append(out, c.blockStart(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}}))
 	}
-	if c.open == kiroBlockToolUse {
-		if input := p.Get("input").String(); input != "" {
-			c.current().body.WriteString(input)
-			c.output.WriteString(input)
-			out = append(out, c.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": input}))
-		}
-		if p.Get("stop").Bool() {
-			out = append(out, c.closeBlock()...)
-		}
+	if input := p.Get("input").String(); input != "" {
+		c.current().body.WriteString(input)
+		c.output.WriteString(input)
+		out = append(out, c.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": input}))
 	}
-	return out
+	if p.Get("stop").Bool() {
+		out = append(out, c.finishTool()...)
+	}
+	return out, nil
 }
 
 func (c *KiroClaudeConverter) current() *kiroClaudeBlock { return c.blocks[len(c.blocks)-1] }
@@ -253,7 +281,6 @@ func (c *KiroClaudeConverter) closeBlock() [][]byte {
 	if c.open == kiroBlockNone {
 		return nil
 	}
-	var out [][]byte
 	block := c.current()
 	body := block.body.String()
 	switch c.open {
@@ -261,33 +288,50 @@ func (c *KiroClaudeConverter) closeBlock() [][]byte {
 		block.Text = &body
 	case kiroBlockThinking:
 		block.Thinking = &body
-	case kiroBlockToolUse:
-		input := strings.TrimSpace(body)
-		switch {
-		case input == "":
-			// Clients assemble input from deltas; send an explicit empty object.
-			out = append(out, c.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": "{}"}))
-			block.Input = json.RawMessage(`{}`)
-		case ojson.Valid(input) && ojson.Parse(input).IsObject():
-			block.Input = json.RawMessage(input)
-		default:
-			raw, _ := json.Marshal(map[string]string{"raw": body})
-			block.Input = raw
-		}
 	}
-	c.open, c.openToolID = kiroBlockNone, ""
-	return append(out, c.blockStop())
+	c.open = kiroBlockNone
+	return [][]byte{c.blockStop()}
 }
 
-// UnfinishedToolUse reports a tool call whose stop marker never arrived and
-// that was not cut off by the token limit: the stream ended mid-arguments.
-func (c *KiroClaudeConverter) UnfinishedToolUse() bool {
-	return c.open == kiroBlockToolUse && c.stopReason != "max_tokens"
+func (c *KiroClaudeConverter) finishTool() [][]byte {
+	block := c.current()
+	input := strings.TrimSpace(block.body.String())
+	var out [][]byte
+	switch {
+	case input == "":
+		out = append(out, c.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": "{}"}))
+		block.Input = json.RawMessage(`{}`)
+	case ojson.Valid(input) && ojson.Parse(input).IsObject():
+		block.Input = json.RawMessage(input)
+	default:
+		c.open = kiroBlockInvalidTool
+		return nil
+	}
+	return append(out, c.closeBlock()...)
 }
+
+var errKiroInvalidInput = errors.New("kiro: invalid tool input")
+var ErrKiroToolCutOff = errors.New("kiro stream ended inside a tool call")
+var ErrKiroEmptyResponse = errors.New("kiro stream ended without the expected content")
 
 // Finish closes the message. estimateOutput counts output tokens when Kiro reported none.
-func (c *KiroClaudeConverter) Finish(estimateOutput func(string) int64) [][]byte {
+func (c *KiroClaudeConverter) Finish(estimateOutput func(string) int64) ([][]byte, error) {
+	if (len(c.blocks) == 0 && c.stopReason != "refusal" && c.stopReason != "max_tokens") || (c.stopReason == "tool_use" && !c.sawToolUse) {
+		return nil, ErrKiroEmptyResponse
+	}
+	unfinished := c.open == kiroBlockToolUse || c.open == kiroBlockInvalidTool
+	if c.stopReason != "max_tokens" {
+		switch c.open {
+		case kiroBlockToolUse:
+			return nil, ErrKiroToolCutOff
+		case kiroBlockInvalidTool:
+			return nil, errKiroInvalidInput
+		}
+	}
 	out := c.closeBlock()
+	if unfinished {
+		c.blocks = c.blocks[:len(c.blocks)-1]
+	}
 	if !c.usage.Reported && estimateOutput != nil {
 		c.usage.OutputTokens = estimateOutput(c.output.String())
 	}
@@ -303,13 +347,11 @@ func (c *KiroClaudeConverter) Finish(estimateOutput func(string) int64) [][]byte
 		"delta": map[string]any{"stop_reason": c.StopReason(), "stop_sequence": nil},
 		"usage": usage,
 	}))
-	return append(out, kiroSSE("message_stop", map[string]any{"type": "message_stop"}))
+	return append(out, kiroSSE("message_stop", map[string]any{"type": "message_stop"})), nil
 }
 
-// StopReason is tool_use when the turn called tools, else Kiro's normalized reason.
 func (c *KiroClaudeConverter) StopReason() string {
-	if c.stopReason == "max_tokens" {
-		// Truncation must stay visible even when it cut off a tool call.
+	if c.stopReason == "max_tokens" || c.stopReason == "refusal" {
 		return c.stopReason
 	}
 	if c.sawToolUse {

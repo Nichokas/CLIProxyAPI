@@ -44,7 +44,11 @@ func runKiroConverter(t *testing.T, events []KiroEvent) (*KiroClaudeConverter, [
 		}
 		chunks = append(chunks, out...)
 	}
-	chunks = append(chunks, conv.Finish(func(s string) int64 { return int64(len(s)) })...)
+	end, err := conv.Finish(func(text string) int64 { return int64(len(text)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks = append(chunks, end...)
 	return conv, parseKiroSSE(t, chunks)
 }
 
@@ -147,6 +151,32 @@ func TestKiroConverterEstimatesUsageAndStopReason(t *testing.T) {
 	msg, _ := conv.Message()
 	if got := ojson.GetBytes(msg, "content.0.text").String(); got != "abcde" {
 		t.Fatalf("text = %q", got)
+	}
+}
+
+func TestKiroConverterExplicitStops(t *testing.T) {
+	refusal := kev("metadataEvent", `{"stopReason":"REFUSAL"}`)
+	limit := kev("metadataEvent", `{"stopReason":"MAX_TOKENS"}`)
+	partial := kev("toolUseEvent", `{"toolUseId":"partial","name":"read","input":"{"}`)
+	for _, test := range []struct {
+		name, reason string
+		frames       []KiroEvent
+	}{
+		{"refusal", "refusal", []KiroEvent{refusal}},
+		{"refusal after tool", "refusal", []KiroEvent{kev("toolUseEvent", `{"toolUseId":"one","name":"read","stop":true}`), refusal}},
+		{"partial tool", "max_tokens", []KiroEvent{partial, limit}},
+		{"stopped partial tool", "max_tokens", []KiroEvent{partial, kev("toolUseEvent", `{"stop":true}`), limit}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conv, events := runKiroConverter(t, test.frames)
+			message, err := conv.Message()
+			if err != nil || ojson.GetBytes(message, "stop_reason").String() != test.reason || events[len(events)-2].data.Get("delta.stop_reason").String() != test.reason {
+				t.Fatalf("expected %s in both formats, got %s, %v, %v", test.reason, message, err, events)
+			}
+			if test.reason == "max_tokens" && ojson.GetBytes(message, "content.0").Exists() {
+				t.Fatalf("truncated tool returned as a call: %s", message)
+			}
+		})
 	}
 }
 
