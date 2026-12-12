@@ -39,11 +39,19 @@ try {
     await page.getByText(model, { exact: true }).waitFor();
   }
   assert.equal(await page.getByText('first-model', { exact: true }).count(), 0);
+  await page.getByText('50.0%', { exact: true }).waitFor();
+  await page.getByText('2 of 3 reported', { exact: true }).waitFor();
   model = 'refreshed-model';
   await page.getByRole('button', { name: 'Refresh limits' }).click();
   await page.getByText(model, { exact: true }).waitFor();
-  await page.getByText('50.0%', { exact: true }).waitFor();
+  files.push({ ...files[0], id: 'new.json', name: 'new.json' });
+  await page.getByRole('button', { name: 'Refresh limits' }).click();
+  await page.getByText('40.0%', { exact: true }).waitFor();
+  await page.getByText('3 of 4 reported', { exact: true }).waitFor();
+  files.pop();
+  await page.getByRole('button', { name: 'Refresh limits' }).click();
   await page.getByText('2 of 3 reported', { exact: true }).waitFor();
+  await page.getByText('50.0%', { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth));
   for (const row of await page.locator('tbody tr').all()) {

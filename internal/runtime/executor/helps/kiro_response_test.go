@@ -88,7 +88,7 @@ func TestKiroConverterThinkingTextAndToolUse(t *testing.T) {
 		"message_start",
 		"content_block_start#0:thinking", "content_block_delta#0:thinking_delta", "content_block_delta#0:thinking_delta", "content_block_delta#0:signature_delta", "content_block_stop#0",
 		"content_block_start#1:text", "content_block_delta#1:text_delta", "content_block_stop#1",
-		"content_block_start#2:tool_use", "content_block_delta#2:input_json_delta", "content_block_delta#2:input_json_delta", "content_block_stop#2",
+		"content_block_start#2:tool_use", "content_block_delta#2:input_json_delta", "content_block_stop#2",
 		"content_block_start#3:tool_use", "content_block_delta#3:input_json_delta", "content_block_stop#3",
 		"message_delta", "message_stop",
 	}
@@ -101,7 +101,10 @@ func TestKiroConverterThinkingTextAndToolUse(t *testing.T) {
 	if got := events[9].data.Get("content_block.id").String(); got != "tu1" {
 		t.Fatalf("tool id = %q", got)
 	}
-	if got := events[14].data.Get("delta.partial_json").String(); got != "{}" {
+	if got := events[10].data.Get("delta.partial_json").String(); got != `{"path":"a.txt"}` {
+		t.Fatalf("tool input delta = %q", got)
+	}
+	if got := events[13].data.Get("delta.partial_json").String(); got != "{}" {
 		t.Fatalf("empty tool input delta = %q", got)
 	}
 	delta := events[len(events)-2].data
@@ -165,6 +168,8 @@ func TestKiroConverterExplicitStops(t *testing.T) {
 		{"refusal", "refusal", []KiroEvent{refusal}},
 		{"refusal after tool", "refusal", []KiroEvent{kev("toolUseEvent", `{"toolUseId":"one","name":"read","stop":true}`), refusal}},
 		{"partial tool", "max_tokens", []KiroEvent{partial, limit}},
+		{"whitespace tool", "max_tokens", []KiroEvent{kev("toolUseEvent", `{"toolUseId":"one","name":"read","input":"  "}`), limit}},
+		{"refusal during tool", "refusal", []KiroEvent{partial, refusal}},
 		{"stopped partial tool", "max_tokens", []KiroEvent{partial, kev("toolUseEvent", `{"stop":true}`), limit}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -173,8 +178,8 @@ func TestKiroConverterExplicitStops(t *testing.T) {
 			if err != nil || ojson.GetBytes(message, "stop_reason").String() != test.reason || events[len(events)-2].data.Get("delta.stop_reason").String() != test.reason {
 				t.Fatalf("expected %s in both formats, got %s, %v, %v", test.reason, message, err, events)
 			}
-			if test.reason == "max_tokens" && ojson.GetBytes(message, "content.0").Exists() {
-				t.Fatalf("truncated tool returned as a call: %s", message)
+			if test.name != "refusal after tool" && (ojson.GetBytes(message, "content.0").Exists() || len(events) != 3) {
+				t.Fatalf("unexpected content in terminal response: %s, %v", message, events)
 			}
 		})
 	}

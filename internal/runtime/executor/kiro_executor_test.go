@@ -284,9 +284,21 @@ func TestKiroRuntimeURLBuilderIDUsesCodeWhisperer(t *testing.T) {
 }
 
 func TestKiroFailoverBeforeContent(t *testing.T) {
+	for name, frames := range map[string][][]byte{
+		"throttle":      {kiroTestFrame("meteringEvent", `{"usage":0.25}`), kiroTestFrame("throttlingError", `{"message":"slow down"}`)},
+		"metadata only": {kiroTestFrame("metadataEvent", `{"tokenUsage":{"uncachedInputTokens":10}}`)},
+		"invalid tool":  {kiroTestFrame("toolUseEvent", `{"toolUseId":"one","name":"read","input":"{","stop":true}`)},
+	} {
+		t.Run(name, func(t *testing.T) { checkKiroFailover(t, frames) })
+	}
+}
+
+func checkKiroFailover(t *testing.T, frames [][]byte) {
+	t.Helper()
 	limited, capture := newKiroTestServer(t, func(_ int, writer http.ResponseWriter) {
-		_, _ = writer.Write(kiroTestFrame("meteringEvent", `{"usage":0.25}`))
-		_, _ = writer.Write(kiroTestFrame("throttlingError", `{"message":"slow down"}`))
+		for _, frame := range frames {
+			_, _ = writer.Write(frame)
+		}
 	})
 	working, _ := newKiroTestServer(t, nil)
 	manager := cliproxyauth.NewManager(nil, nil, nil)
@@ -336,9 +348,10 @@ func TestKiroExecutorIncompleteResponses(t *testing.T) {
 		{"internal error", [][]byte{kiroTestFrame("metadataEvent", `{"stopReason":"INTERNAL_ERROR"}`)}, 502, false},
 		{"late internal error", [][]byte{kiroTestFrame("assistantResponseEvent", `{"content":"partial"}`), kiroTestFrame("metadataEvent", `{"stopReason":"INTERNAL_ERROR"}`)}, 502, true},
 		{"malformed", [][]byte{kiroTestFrame("assistantResponseEvent", `{"content":"partial"`)}, 502, false},
-		{"tool cut off", [][]byte{tool}, 502, true},
-		{"tool interrupted", [][]byte{tool, kiroTestFrame("assistantResponseEvent", `{"content":"oops"}`)}, 502, true},
-		{"invalid tool arguments", [][]byte{tool, kiroTestFrame("toolUseEvent", `{"stop":true}`)}, 502, true},
+		{"tool cut off", [][]byte{tool}, 502, false},
+		{"tool interrupted", [][]byte{tool, kiroTestFrame("assistantResponseEvent", `{"content":"oops"}`)}, 502, false},
+		{"invalid tool arguments", [][]byte{tool, kiroTestFrame("toolUseEvent", `{"stop":true}`)}, 502, false},
+		{"text then incomplete tool", [][]byte{kiroTestFrame("assistantResponseEvent", `{"content":"partial"}`), tool}, 502, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server, _ := newKiroTestServer(t, func(_ int, writer http.ResponseWriter) {

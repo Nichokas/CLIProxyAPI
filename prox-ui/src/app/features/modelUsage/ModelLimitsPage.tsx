@@ -43,13 +43,7 @@ export function ModelLimitsPage() {
   const [saving, setSaving] = useState(false);
   const [showEmails, setShowEmails] = useState(false);
 
-  const { byFile: servedByFile, loading: servedLoading, failed: servedFailed, refresh: refreshModels } =
-    useServedModels(quota.entries.map((entry) => entry.file.name));
-
-  const refreshLimits = () => {
-    refreshModels();
-    quota.refreshAll();
-  };
+  const { byFile: servedByFile, loading: servedLoading, failed: servedFailed } = useServedModels(quota.fileNames);
   const refreshing = quota.loading || servedLoading;
 
   const list = groups.data;
@@ -121,7 +115,7 @@ export function ModelLimitsPage() {
             <Button icon={showEmails ? 'eyeOff' : 'eye'} onClick={() => setShowEmails((v) => !v)}>
               {showEmails ? 'Hide emails' : 'Show emails'}
             </Button>
-            <Button variant="primary" onClick={refreshLimits} disabled={refreshing}>
+            <Button variant="primary" onClick={quota.refreshAll} disabled={refreshing}>
               {refreshing ? <Spinner /> : <Icon name="refresh" size={16} />}
               {refreshing ? 'Refreshing…' : 'Refresh limits'}
             </Button>

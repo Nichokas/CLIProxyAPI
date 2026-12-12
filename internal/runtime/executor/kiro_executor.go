@@ -331,7 +331,7 @@ func kiroStatusErr(status int, upstream *helps.KiroUpstreamError, retryAfter str
 	return out
 }
 
-func kiroStreamErr(err error) error {
+func kiroStreamErr(err error, started bool) error {
 	var upstream *helps.KiroUpstreamError
 	if errors.As(err, &upstream) {
 		return kiroStatusErr(0, upstream, "")
@@ -339,7 +339,7 @@ func kiroStreamErr(err error) error {
 	if errors.Is(err, io.ErrUnexpectedEOF) {
 		return statusErr{code: http.StatusBadGateway, msg: "kiro stream ended inside an event frame", cause: err, streamTruncated: true}
 	}
-	truncated := errors.Is(err, helps.ErrKiroToolCutOff) || errors.Is(err, helps.ErrKiroEmptyResponse)
+	truncated := errors.Is(err, helps.ErrKiroToolCutOff) || (started && errors.Is(err, helps.ErrKiroEmptyResponse))
 	return statusErr{code: http.StatusBadGateway, msg: err.Error(), cause: err, streamTruncated: truncated}
 }
 
@@ -360,7 +360,7 @@ func (e *KiroExecutor) readResponse(ctx context.Context, body io.Reader, conv *h
 			events, err = conv.Handle(frame)
 		}
 		if err != nil {
-			return kiroStreamErr(err)
+			return kiroStreamErr(err, started)
 		}
 		if emit != nil && len(events) > 0 {
 			if !started {

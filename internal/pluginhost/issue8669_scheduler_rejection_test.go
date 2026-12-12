@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,16 +26,27 @@ import (
 
 func TestSchedulerSyntheticQuotaRejection(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, streaming := range []bool{false, true} {
-		name := "decodes snake_case"
+	for _, test := range []struct {
+		name                    string
+		streaming, relativeOnly bool
+	}{
+		{"decodes snake_case", false, false},
+		{"decodes Go field names", true, false},
+		{"relative deadline only", true, true},
+	} {
 		result := json.RawMessage(`{
 			"handled":true,"reject":true,"reject_code":"usage_limit_reached",
 			"reject_http_status":429,"reject_retry_after_seconds":3600,
 			"reject_reason":"Plan quota exhausted",
 			"reject_body":{"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"Plan quota exhausted","resets_at":1893456000,"resets_in_seconds":3600}}
 		}`)
-		if streaming {
-			name = "decodes Go field names"
+		if test.relativeOnly {
+			result = json.RawMessage(`{
+				"handled":true,"reject":true,"reject_code":"usage_limit_reached",
+				"reject_http_status":429,"reject_retry_after_seconds":3600,
+				"reject_body":{"error":{"code":"usage_limit_reached","type":"usage_limit_reached"}}
+			}`)
+		} else if test.streaming {
 			result = json.RawMessage(`{
 				"Handled":true,"Reject":true,"RejectCode":"usage_limit_reached",
 				"RejectHTTPStatus":429,"RejectRetryAfterSeconds":3600,
@@ -42,7 +54,7 @@ func TestSchedulerSyntheticQuotaRejection(t *testing.T) {
 				"RejectBody":{"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"Plan quota exhausted","resets_at":1893456000,"resets_in_seconds":3600}}
 			}`)
 		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			const authID, provider, model = "synthetic-quota-auth", "codex", "synthetic-quota-model"
 			var picks, sent atomic.Int32
 			raw, errMarshal := json.Marshal(pluginabi.Envelope{OK: true, Result: result})
@@ -86,18 +98,19 @@ func TestSchedulerSyntheticQuotaRejection(t *testing.T) {
 			router := gin.New()
 			router.POST("/v1/responses", handler.Responses)
 			payload := `{"model":"synthetic-quota-model","input":"test"}`
-			if streaming {
+			if test.streaming {
 				payload = `{"model":"synthetic-quota-model","input":"test","stream":true}`
 			}
 			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(payload))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
+			before := time.Now().Unix()
 			router.ServeHTTP(w, req)
-			checkSchedulerQuotaResponse(t, w.Code, w.Header().Get("Retry-After"), w.Body.String())
+			checkSchedulerQuotaResponse(t, w.Code, w.Header().Get("Retry-After"), w.Header().Get("X-Codex-Primary-Reset-At"), w.Body.String(), test.relativeOnly, before)
 			if picks.Load() != 1 || sent.Load() != 0 {
 				t.Fatalf("HTTP: picks=%d upstream calls=%d, want 1 and 0", picks.Load(), sent.Load())
 			}
-			if !streaming {
+			if !test.streaming {
 				return
 			}
 			router.GET("/v1/responses", handler.ResponsesWebsocket)
@@ -123,7 +136,7 @@ func TestSchedulerSyntheticQuotaRejection(t *testing.T) {
 				t.Fatal(errRead)
 			}
 			msg := string(frame)
-			checkSchedulerQuotaResponse(t, int(ojson.Get(msg, "status").Int()), ojson.Get(msg, "headers.Retry-After").String(), msg)
+			checkSchedulerQuotaResponse(t, int(ojson.Get(msg, "status").Int()), ojson.Get(msg, "headers.Retry-After").String(), ojson.Get(msg, "headers.x-codex-primary-reset-at").String(), msg, test.relativeOnly, before)
 			if picks.Load() != 2 || sent.Load() != 0 {
 				t.Fatalf("HTTP then WebSocket: picks=%d upstream calls=%d, want 2 and 0", picks.Load(), sent.Load())
 			}
@@ -131,14 +144,22 @@ func TestSchedulerSyntheticQuotaRejection(t *testing.T) {
 	}
 }
 
-func checkSchedulerQuotaResponse(t *testing.T, status int, retryAfter, body string) {
+func checkSchedulerQuotaResponse(t *testing.T, status int, retryAfter, resetHeader, body string, relativeOnly bool, before int64) {
 	t.Helper()
+	reset := ojson.Get(body, "error.resets_at").Int()
+	if relativeOnly {
+		if reset < before+3600 || reset > time.Now().Unix()+3600 {
+			t.Errorf("expected reset one hour from request, got %d", reset)
+		}
+	} else if reset != 1893456000 {
+		t.Errorf("scheduler reset changed to %d", reset)
+	}
 	if status != http.StatusTooManyRequests || retryAfter != "3600" ||
 		ojson.Get(body, "error.code").String() != "usage_limit_reached" ||
 		ojson.Get(body, "error.type").String() != "usage_limit_reached" ||
-		ojson.Get(body, "error.resets_at").Int() != 1893456000 ||
+		resetHeader != strconv.FormatInt(reset, 10) ||
 		ojson.Get(body, "error.resets_in_seconds").Int() != 3600 {
-		t.Errorf("status=%d retry-after=%q body=%s", status, retryAfter, body)
+		t.Errorf("status=%d retry-after=%q reset=%q body=%s", status, retryAfter, resetHeader, body)
 	}
 }
 

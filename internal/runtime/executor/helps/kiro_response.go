@@ -247,12 +247,10 @@ func (c *KiroClaudeConverter) toolUse(p ojson.Result) ([][]byte, error) {
 		out = append(out, c.closeBlock()...)
 		c.blocks = append(c.blocks, &kiroClaudeBlock{Type: "tool_use", ID: id, Name: name})
 		c.open, c.sawToolUse = kiroBlockToolUse, true
-		out = append(out, c.blockStart(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}}))
 	}
 	if input := p.Get("input").String(); input != "" {
 		c.current().body.WriteString(input)
 		c.output.WriteString(input)
-		out = append(out, c.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": input}))
 	}
 	if p.Get("stop").Bool() {
 		out = append(out, c.finishTool()...)
@@ -296,18 +294,19 @@ func (c *KiroClaudeConverter) closeBlock() [][]byte {
 func (c *KiroClaudeConverter) finishTool() [][]byte {
 	block := c.current()
 	input := strings.TrimSpace(block.body.String())
-	var out [][]byte
-	switch {
-	case input == "":
-		out = append(out, c.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": "{}"}))
-		block.Input = json.RawMessage(`{}`)
-	case ojson.Valid(input) && ojson.Parse(input).IsObject():
-		block.Input = json.RawMessage(input)
-	default:
+	if input == "" {
+		input = "{}"
+	} else if !ojson.Valid(input) || !ojson.Parse(input).IsObject() {
 		c.open = kiroBlockInvalidTool
 		return nil
 	}
-	return append(out, c.closeBlock()...)
+	block.Input = json.RawMessage(input)
+	c.open = kiroBlockNone
+	return [][]byte{
+		c.blockStart(map[string]any{"type": "tool_use", "id": block.ID, "name": block.Name, "input": map[string]any{}}),
+		c.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": input}),
+		c.blockStop(),
+	}
 }
 
 var errKiroInvalidInput = errors.New("kiro: invalid tool input")
@@ -316,22 +315,19 @@ var ErrKiroEmptyResponse = errors.New("kiro stream ended without the expected co
 
 // Finish closes the message. estimateOutput counts output tokens when Kiro reported none.
 func (c *KiroClaudeConverter) Finish(estimateOutput func(string) int64) ([][]byte, error) {
-	if (len(c.blocks) == 0 && c.stopReason != "refusal" && c.stopReason != "max_tokens") || (c.stopReason == "tool_use" && !c.sawToolUse) {
+	if c.stopReason == "refusal" || c.stopReason == "max_tokens" {
+		if c.open == kiroBlockToolUse || c.open == kiroBlockInvalidTool {
+			c.blocks = c.blocks[:len(c.blocks)-1]
+			c.open = kiroBlockNone
+		}
+	} else if c.open == kiroBlockToolUse {
+		return nil, ErrKiroToolCutOff
+	} else if c.open == kiroBlockInvalidTool {
+		return nil, errKiroInvalidInput
+	} else if len(c.blocks) == 0 || (c.stopReason == "tool_use" && !c.sawToolUse) {
 		return nil, ErrKiroEmptyResponse
 	}
-	unfinished := c.open == kiroBlockToolUse || c.open == kiroBlockInvalidTool
-	if c.stopReason != "max_tokens" {
-		switch c.open {
-		case kiroBlockToolUse:
-			return nil, ErrKiroToolCutOff
-		case kiroBlockInvalidTool:
-			return nil, errKiroInvalidInput
-		}
-	}
 	out := c.closeBlock()
-	if unfinished {
-		c.blocks = c.blocks[:len(c.blocks)-1]
-	}
 	if !c.usage.Reported && estimateOutput != nil {
 		c.usage.OutputTokens = estimateOutput(c.output.String())
 	}
