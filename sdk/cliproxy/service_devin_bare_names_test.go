@@ -40,10 +40,10 @@ func TestDevinBareModelNamesRouteToDevin(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	// Keep the published catalog small: everything but swe-2 is excluded.
+	// Keep the published catalog small: everything but swe-2 and gpt-6-2-astra is excluded.
 	var excluded []string
 	for _, model := range registry.GetDevinModels() {
-		if model.ID != "swe-2" {
+		if model.ID != "swe-2" && model.ID != "gpt-6-2-astra" {
 			excluded = append(excluded, "devin/"+model.ID)
 		}
 	}
@@ -78,7 +78,7 @@ func TestDevinBareModelNamesRouteToDevin(t *testing.T) {
 	for _, entry := range ojson.GetBytesNoCopy(list.Body.Bytes(), "data").Array() {
 		listed = append(listed, entry.Get("id").String())
 	}
-	for _, want := range []string{"swe-2", "devin/swe-2", "swe-2-high"} {
+	for _, want := range []string{"swe-2", "devin/swe-2", "swe-2-high", "gpt-6.2-astra"} {
 		if !slices.Contains(listed, want) {
 			t.Fatalf("listed models = %v, want %q", listed, want)
 		}
@@ -107,6 +107,24 @@ func TestDevinBareModelNamesRouteToDevin(t *testing.T) {
 		default:
 			t.Fatalf("request to %q did not reach Devin", id)
 		}
+	}
+
+	// Codex CLI spells versions with a dot and sends effort in the body.
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-6.2-astra","reasoning_effort":"medium","messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "hello from Devin") {
+		t.Fatalf("request to gpt-6.2-astra returned %d: %s", recorder.Code, recorder.Body)
+	}
+	select {
+	case got := <-wireModels:
+		if got != "gpt-6-2-astra-medium" {
+			t.Fatalf("gpt-6.2-astra reached Devin as %q, want gpt-6-2-astra-medium", got)
+		}
+	default:
+		t.Fatal("gpt-6.2-astra did not reach Devin")
 	}
 }
 
