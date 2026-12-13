@@ -1140,13 +1140,15 @@ func (m *Manager) availableAuthsForRouteModelForRequest(ctx context.Context, aut
 // or scheduler additionally receives lower priority tiers.
 func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Selector, auths []*Auth, provider, routeModel string, now time.Time, schedulerAcross bool, clientHeaders ...http.Header) (priorityAuths, selectorAuths []*Auth, err error) {
 	_, sessionAffinity := selector.(*SessionAffinitySelector)
-	if UnwrapWeightedRoundRobinSelector(selector) != nil {
+	weighted := UnwrapWeightedRoundRobinSelector(selector)
+	if weighted != nil {
 		// Exclude zero-weight credentials before priority selection, just as the
 		// scheduler predicate does, including when only a lower tier has weight.
 		auths = positiveWeightAuths(auths)
 	}
 
-	if !sessionAffinity && !schedulerAcross {
+	allSelectorPriorities := sessionAffinity || weighted.UsesSoonestResetFirst()
+	if !allSelectorPriorities && !schedulerAcross {
 		priorityAuths, err = m.availableAuthsForRouteModelForRequest(ctx, auths, provider, routeModel, now, false, clientHeaders...)
 		if err != nil {
 			return nil, nil, err
@@ -1169,7 +1171,7 @@ func (m *Manager) availableAuthsForSelector(ctx context.Context, selector Select
 		priorityAuths = highestPriorityAuths(allAuths)
 	}
 
-	if sessionAffinity {
+	if allSelectorPriorities {
 		selectorAuths = allAuths
 	} else {
 		selectorAuths = highestPriorityAuths(allAuths)
@@ -2499,7 +2501,8 @@ func (m *Manager) useSchedulerFastPath() bool {
 	if m == nil || m.scheduler == nil {
 		return false
 	}
-	return isBuiltInSelector(m.Selector())
+	selector := m.Selector()
+	return isBuiltInSelector(selector) && !UnwrapWeightedRoundRobinSelector(selector).UsesSoonestResetFirst()
 }
 
 func shouldRetrySchedulerPick(err error) bool {

@@ -51,6 +51,13 @@ func (s *SessionAffinitySelector) pickWithAffinityReservation(ctx context.Contex
 	return picked, errPick
 }
 
+func (s *SessionAffinitySelector) fallbackCandidates(available []*Auth) []*Auth {
+	if UnwrapWeightedRoundRobinSelector(s).UsesSoonestResetFirst() {
+		return available
+	}
+	return highestPriorityAuths(available)
+}
+
 // reserveForRequest shares candidate normalization and pinned accounting between
 // bare weighted routing and session affinity, which owns deferred confirmation.
 func (s *WeightedRoundRobinSelector) reserveForRequest(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth, bound *Auth) (*Auth, *weightedReservation, error) {
@@ -87,12 +94,18 @@ func (s *WeightedRoundRobinSelector) reserveForRequest(ctx context.Context, prov
 	authID := ""
 	transportClass := ""
 	if bound == nil {
+		now := time.Now()
 		var errAvailable error
-		available, errAvailable = getSelectorAvailableAuths(ctx, positiveWeightAuths(auths), provider, model, time.Now())
+		available, errAvailable = getSelectorAvailableAuthsWithPriorityMode(ctx, positiveWeightAuths(auths), provider, model, now, s.soonestResetFirst)
 		if errAvailable != nil {
 			return nil, nil, errAvailable
 		}
-		available = preferCodexWebsocketAuths(ctx, transportProvider, available)
+		if s.soonestResetFirst {
+			available = highestPriorityAuths(preferResetRoutingWebSockets(ctx, available))
+			available = preferSoonestQuotaReset(available, now)
+		} else {
+			available = preferCodexWebsocketAuths(ctx, transportProvider, available)
+		}
 		if cliproxyexecutor.DownstreamWebsocket(ctx) && transportProvider == "codex" && len(available) > 0 {
 			if authWebsocketsEnabled(available[0]) {
 				transportClass = "ws"

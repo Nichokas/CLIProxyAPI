@@ -198,7 +198,11 @@ access:
 
 # Routing strategy for selecting credentials when multiple match.
 routing:
-  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first
+  strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first, soonest-reset-first
+  # soonest-reset-first prefers the earliest known future quota reset within each
+  # provider for new selections, after WebSocket preference and priority. It
+  # rotates ties and accounts awaiting quota observations by weight. Existing
+  # session-affinity bindings keep their credential while it remains available.
   # weighted-round-robin uses each credential's integer weight (default 1, maximum 1,000,000).
   # Non-positive weights exclude the credential while this strategy is active.
   # Sticky requests (including inherited and LCP bindings) also consume weighted credits

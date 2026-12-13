@@ -3,7 +3,9 @@ package logging
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func TestWithFreshResponseHeadersHolderIsolatesAttempts(t *testing.T) {
@@ -30,5 +32,34 @@ func TestWithFreshResponseHeadersHolderIsolatesAttempts(t *testing.T) {
 	}
 	if got := GetResponseHeaders(secondAttemptCtx).Get("X-Upstream-Attempt"); got != "second" {
 		t.Fatalf("second attempt holder = %q, want second", got)
+	}
+}
+
+func TestResponseHeadersAnchorCodexRelativeResets(t *testing.T) {
+	ctx := WithResponseHeadersHolder(t.Context())
+	initial := http.Header{
+		"X-Codex-Primary-Reset-After-Seconds":   {"600"},
+		"X-Codex-Secondary-Reset-At":            {"1900000000"},
+		"X-Codex-Secondary-Reset-After-Seconds": {"3600"},
+	}
+	firstObserved := time.Now().Unix()
+	SetResponseHeaders(ctx, initial)
+	first := GetResponseHeaders(ctx)
+	firstReset, errParse := strconv.ParseInt(first.Get("X-Codex-Primary-Reset-At"), 10, 64)
+	if errParse != nil || firstReset < firstObserved+600 || firstReset > time.Now().Unix()+600 {
+		t.Fatalf("primary response deadline = %q, want capture time + 600 seconds", first.Get("X-Codex-Primary-Reset-At"))
+	}
+	if got := initial.Get("X-Codex-Primary-Reset-At"); got != "" {
+		t.Fatalf("source header was modified: %q", got)
+	}
+	frameObserved := time.Now().Unix()
+	MergeResponseHeaders(ctx, http.Header{"X-Codex-Primary-Reset-After-Seconds": {"30"}})
+	merged := GetResponseHeaders(ctx)
+	frameReset, errParse := strconv.ParseInt(merged.Get("X-Codex-Primary-Reset-At"), 10, 64)
+	if errParse != nil || frameReset < frameObserved+30 || frameReset > time.Now().Unix()+30 {
+		t.Fatalf("primary frame deadline = %q, want frame time + 30 seconds", merged.Get("X-Codex-Primary-Reset-At"))
+	}
+	if got := merged.Get("X-Codex-Secondary-Reset-At"); got != "1900000000" {
+		t.Fatalf("secondary absolute reset = %q, want upstream value", got)
 	}
 }

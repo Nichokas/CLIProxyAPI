@@ -2,9 +2,13 @@ package logging
 
 import (
 	"context"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type endpointKey struct{}
@@ -123,6 +127,7 @@ func SetResponseHeaders(ctx context.Context, headers http.Header) {
 	holder.mu.Lock()
 	defer holder.mu.Unlock()
 	holder.headers = cloneHTTPHeader(headers)
+	setCodexResetDeadlines(holder.headers, headers, time.Now())
 }
 
 // MergeResponseHeaders adds headers observed after the initial HTTP response,
@@ -146,6 +151,21 @@ func MergeResponseHeaders(ctx context.Context, headers http.Header) {
 			continue
 		}
 		holder.headers[canonicalKey] = append([]string(nil), values...)
+	}
+	setCodexResetDeadlines(holder.headers, headers, time.Now())
+}
+
+func setCodexResetDeadlines(dst, observed http.Header, now time.Time) {
+	for _, prefix := range []string{"X-Codex-Primary-", "X-Codex-Secondary-"} {
+		absolute := prefix + "Reset-At"
+		if observed.Get(absolute) != "" {
+			continue
+		}
+		seconds, errParse := strconv.ParseInt(strings.TrimSpace(observed.Get(prefix+"Reset-After-Seconds")), 10, 64)
+		if errParse == nil && seconds >= 0 && seconds <= math.MaxInt64/int64(time.Second) {
+			// A stream can finish after the deadline reported by an early frame.
+			dst.Set(absolute, strconv.FormatInt(now.Unix()+seconds, 10))
+		}
 	}
 }
 

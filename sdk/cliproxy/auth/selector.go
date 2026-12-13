@@ -42,10 +42,11 @@ type RoundRobinSelector struct {
 
 // WeightedRoundRobinSelector provides smooth weighted round-robin selection.
 type WeightedRoundRobinSelector struct {
-	mu         sync.Mutex
-	states     map[[32]byte]*weightedPoolState
-	stateCount int
-	maxKeys    int
+	mu                sync.Mutex
+	states            map[[32]byte]*weightedPoolState
+	stateCount        int
+	maxKeys           int
+	soonestResetFirst bool
 	// largeStates holds one shared dynamic accumulator per (route, priority, transport)
 	// bucket once a pool exceeds maxExactWeightedPoolMembers, preserving rotation credits
 	// across transient retry exclusions and cooldowns.
@@ -1862,7 +1863,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		if _, weighted := s.fallback.(*WeightedRoundRobinSelector); weighted {
 			availabilityCandidates = positiveWeightAuths(auths)
 		}
-		fallbackAuths, errAvailable := getSelectorAvailableAuths(ctx, availabilityCandidates, provider, model, now)
+		fallbackAuths, errAvailable := getSelectorAvailableAuthsWithPriorityMode(ctx, availabilityCandidates, provider, model, now, UnwrapWeightedRoundRobinSelector(s).UsesSoonestResetFirst())
 		if errAvailable != nil {
 			return nil, errAvailable
 		}
@@ -1937,7 +1938,7 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 			entry.Debugf("session-affinity: keepalive has no session ID, refusing unbound routing | provider=%s model=%s", provider, model)
 			return nil, unboundKeepaliveError()
 		}
-		fallbackAuths, errAvailable := getSelectorAvailableAuths(ctx, availabilityCandidates, provider, model, now)
+		fallbackAuths, errAvailable := getSelectorAvailableAuthsWithPriorityMode(ctx, availabilityCandidates, provider, model, now, UnwrapWeightedRoundRobinSelector(s).UsesSoonestResetFirst())
 		if errAvailable != nil {
 			return nil, errAvailable
 		}
@@ -1946,12 +1947,12 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 	}
 
 	// A single availability pass serves both lookups: the bound credential is validated against
-	// every priority tier, while the fallback selector keeps seeing only the highest tier.
+	// every priority tier, while fallback routing applies its own priority rules.
 	available, err := getSelectorAvailableAuthsAcrossPriorities(ctx, availabilityCandidates, provider, model, now)
 	if err != nil && !s.rebindNeverForModel(model) && !isKeepalive {
 		return nil, err
 	}
-	fallbackAuths := highestPriorityAuths(available)
+	fallbackAuths := s.fallbackCandidates(available)
 
 	modelKey := canonicalModelKey(model)
 	callerScope := sessionMetadataString(opts.Metadata, cliproxyexecutor.CallerScopeMetadataKey)
@@ -2838,7 +2839,7 @@ func (s *SessionAffinitySelector) pickLCP(ctx context.Context, provider, model s
 	if errAvailable != nil {
 		return nil, true, errAvailable
 	}
-	fallbackAuths := highestPriorityAuths(available)
+	fallbackAuths := s.fallbackCandidates(available)
 	auth, errPick := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, reservation)
 	if errPick != nil {
 		return nil, true, errPick

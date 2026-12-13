@@ -92,6 +92,8 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 	switch strings.ToLower(strings.TrimSpace(cfg.Routing.Strategy)) {
 	case "weighted-round-robin", "weightedroundrobin", "wrr":
 		state.strategy = "weighted-round-robin"
+	case "soonest-reset-first":
+		state.strategy = "soonest-reset-first"
 	case "fill-first", "fillfirst", "ff":
 		state.strategy = "fill-first"
 	}
@@ -126,9 +128,12 @@ func newRoutingSelector(state routingRuntimeState) coreauth.Selector {
 func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth.Selector) coreauth.Selector {
 	var selector coreauth.Selector
 	switch state.strategy {
-	case "weighted-round-robin":
-		if existingWeighted := coreauth.UnwrapWeightedRoundRobinSelector(existing); existingWeighted != nil {
+	case "weighted-round-robin", "soonest-reset-first":
+		resetFirst := state.strategy == "soonest-reset-first"
+		if existingWeighted := coreauth.UnwrapWeightedRoundRobinSelector(existing); existingWeighted != nil && existingWeighted.UsesSoonestResetFirst() == resetFirst {
 			selector = existingWeighted
+		} else if resetFirst {
+			selector = coreauth.NewSoonestResetFirstSelector()
 		} else {
 			selector = &coreauth.WeightedRoundRobinSelector{}
 		}
