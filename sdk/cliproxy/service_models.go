@@ -803,6 +803,11 @@ func devinBareRoutes(models []*ModelInfo) []*ModelInfo {
 		clone := *model
 		clone.ID = bare
 		out = append(out, &clone)
+		if dotted := dottedVersionID(bare); dotted != bare {
+			twin := *model
+			twin.ID = dotted
+			out = append(out, &twin)
+		}
 		if model.Thinking == nil {
 			continue
 		}
@@ -828,6 +833,21 @@ func devinBareRoutes(models []*ModelInfo) []*ModelInfo {
 	}
 	return out
 }
+
+// dottedVersionID spells the first version in a Devin id the way other
+// providers do: Devin publishes gpt-6-3-astra, Codex requests gpt-6.3-astra.
+// Only the first <digit>-<digit> changes, so gpt-6-3-astra becomes
+// gpt-6.3-astra and claude-opus-4-6-1m becomes claude-opus-4.6-1m.
+func dottedVersionID(id string) string {
+	for i := 1; i+1 < len(id); i++ {
+		if id[i] == '-' && isASCIIDigit(id[i-1]) && isASCIIDigit(id[i+1]) {
+			return id[:i] + "." + id[i+1:]
+		}
+	}
+	return id
+}
+
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
 
 // devinVariantEfforts are the efforts other providers put in model names.
 var devinVariantEfforts = map[string]bool{"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
