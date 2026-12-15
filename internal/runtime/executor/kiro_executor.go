@@ -323,7 +323,14 @@ func kiroStatusErr(status int, upstream *helps.KiroUpstreamError, retryAfter str
 	case code == 0:
 		code = http.StatusBadGateway
 	}
-	out := statusErr{code: code, msg: upstream.Error(), cause: upstream}
+	msg := upstream.Error()
+	if upstream.Reason == "CONTENT_LENGTH_EXCEEDS_THRESHOLD" {
+		// Claude Code compacts the conversation only on Anthropic's overflow wording;
+		// Responses clients get context_length_exceeded from the same prefix.
+		code = http.StatusBadRequest
+		msg = "prompt is too long: " + msg
+	}
+	out := statusErr{code: code, msg: msg, cause: upstream}
 	if seconds, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && seconds > 0 {
 		d := time.Duration(seconds) * time.Second
 		out.retryAfter = &d

@@ -161,6 +161,37 @@ func TestBuildKiroPayloadImages(t *testing.T) {
 	}
 }
 
+func TestBuildKiroPayloadToolResultImagesMoveToUserMessage(t *testing.T) {
+	root := buildKiroTest(t, `{"messages":[
+		{"role":"user","content":"look"},
+		{"role":"assistant","content":[
+			{"type":"tool_use","id":"t1","name":"Read","input":{}},
+			{"type":"tool_use","id":"t2","name":"Read","input":{}}
+		]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a.png"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}]},
+			{"type":"tool_result","tool_use_id":"t2","content":[{"type":"image","source":{"type":"base64","media_type":"image/bmp","data":"aGk="}}]}
+		]}
+	]}`, KiroRequestOptions{})
+	current := root.Get("conversationState.currentMessage.userInputMessage")
+	images := current.Get("images").Array()
+	if len(images) != 1 {
+		t.Fatalf("images = %s", current.Raw)
+	}
+	assertKiroString(t, images[0], "format", "png")
+	assertKiroString(t, images[0], "source.bytes", "aGVsbG8=")
+
+	results := current.Get("userInputMessageContext.toolResults")
+	assertKiroString(t, results, "0.content.0.text", "a.png")
+	assertKiroString(t, results, "0.content.1.text", kiroToolImageText)
+	if text := results.Get("1.content.0.text").String(); !strings.HasPrefix(text, "[image omitted:") {
+		t.Fatalf("unsupported image text = %q", text)
+	}
+	if strings.Contains(results.Raw, "aGVsbG8=") || strings.Contains(results.Raw, "aGk=") {
+		t.Fatalf("image data left in tool results: %s", results.Raw)
+	}
+}
+
 func TestBuildKiroPayloadReasoningReplay(t *testing.T) {
 	claude := `{"messages":[
 		{"role":"user","content":"a"},
