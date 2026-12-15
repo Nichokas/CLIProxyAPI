@@ -185,14 +185,16 @@ func TestKiroExecutorNonStreamOpenAIChat(t *testing.T) {
 
 func TestKiroExecutorMapsUpstreamErrors(t *testing.T) {
 	cases := []struct {
-		status int
-		body   string
-		want   int
+		status     int
+		body       string
+		want       int
+		wantPrefix string
 	}{
-		{http.StatusForbidden, `{"__type":"com.amazon.aws.codewhisperer#AccessDeniedException","message":"The bearer token included in the request is invalid."}`, http.StatusUnauthorized},
-		{http.StatusBadRequest, `{"__type":"com.amazon.aws.codewhisperer#ThrottlingException","message":"Too many requests"}`, http.StatusTooManyRequests},
-		{http.StatusBadRequest, `{"__type":"com.amazon.aws.codewhisperer#ValidationException","message":"Improperly formed request."}`, http.StatusBadRequest},
-		{http.StatusInternalServerError, `oops`, http.StatusInternalServerError},
+		{http.StatusForbidden, `{"__type":"com.amazon.aws.codewhisperer#AccessDeniedException","message":"The bearer token included in the request is invalid."}`, http.StatusUnauthorized, ""},
+		{http.StatusBadRequest, `{"__type":"com.amazon.aws.codewhisperer#ThrottlingException","message":"Too many requests"}`, http.StatusTooManyRequests, ""},
+		{http.StatusBadRequest, `{"__type":"com.amazon.aws.codewhisperer#ValidationException","message":"Improperly formed request."}`, http.StatusBadRequest, ""},
+		{http.StatusInternalServerError, `oops`, http.StatusInternalServerError, ""},
+		{http.StatusBadRequest, `{"message":"Input content length exceeds threshold.","reason":"CONTENT_LENGTH_EXCEEDS_THRESHOLD"}`, http.StatusBadRequest, "prompt is too long: "},
 	}
 	for _, tc := range cases {
 		server, _ := newKiroTestServer(t, func(_ int, w http.ResponseWriter) {
@@ -202,8 +204,8 @@ func TestKiroExecutorMapsUpstreamErrors(t *testing.T) {
 		_, err := NewKiroExecutor(&config.Config{}).Execute(context.Background(), newKiroTestAuth(server.URL, "social"),
 			cliproxyexecutor.Request{Model: "claude-sonnet-5", Payload: []byte(kiroTestClaudeRequest)}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude})
 		var se statusErr
-		if !errors.As(err, &se) || se.StatusCode() != tc.want {
-			t.Fatalf("status %d body %s: err = %v, want status %d", tc.status, tc.body, err, tc.want)
+		if !errors.As(err, &se) || se.StatusCode() != tc.want || !strings.HasPrefix(se.Error(), tc.wantPrefix) {
+			t.Fatalf("status %d body %s: err = %v, want status %d and prefix %q", tc.status, tc.body, err, tc.want, tc.wantPrefix)
 		}
 	}
 }
