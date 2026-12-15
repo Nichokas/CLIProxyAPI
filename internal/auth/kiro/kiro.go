@@ -194,6 +194,10 @@ func machineID(t Token) string {
 	if seed == "" {
 		seed = t.RefreshToken
 	}
+	if seed == "" {
+		// API keys have neither, so seed by the key to keep keys apart.
+		seed = t.AccessToken
+	}
 	sum := sha256.Sum256([]byte("cliproxy-kiro:" + seed))
 	return hex.EncodeToString(sum[:])
 }

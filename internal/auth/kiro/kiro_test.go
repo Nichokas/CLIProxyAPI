@@ -179,3 +179,16 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestMachineIDSeparatesAPIKeys(t *testing.T) {
+	a := Token{AccessToken: "ksk_a", AuthMethod: "api_key"}
+	b := Token{AccessToken: "ksk_b", AuthMethod: "api_key"}
+	if machineID(a) == machineID(b) {
+		t.Fatal("distinct API keys share a machine id")
+	}
+	withArn := Token{AccessToken: "ksk_a", ProfileArn: "arn:aws:codewhisperer:us-east-1:1:profile/A"}
+	rotated := Token{AccessToken: "ksk_b", ProfileArn: withArn.ProfileArn}
+	if machineID(withArn) != machineID(rotated) {
+		t.Fatal("profile ARN no longer drives the machine id")
+	}
+}
