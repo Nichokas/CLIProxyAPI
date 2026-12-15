@@ -77,15 +77,7 @@ func (a *KiroAuthenticator) Login(ctx context.Context, cfg *config.Config, opts 
 	if models, errModels := kiroauth.ListModels(ctx, client, tok); errModels != nil {
 		log.Warnf("kiro: could not fetch model catalog, using built-in list: %v", errModels)
 	} else if len(models) > 0 {
-		entries := make([]any, 0, len(models))
-		for _, m := range models {
-			entry := map[string]any{"id": m.ID}
-			if m.Name != "" {
-				entry["name"] = m.Name
-			}
-			entries = append(entries, entry)
-		}
-		metadata[kiroauth.MetaModels] = entries
+		metadata[kiroauth.MetaModels] = kiroModelEntries(models)
 	}
 
 	seed := tok.ProfileArn
@@ -110,6 +102,98 @@ func (a *KiroAuthenticator) Login(ctx context.Context, cfg *config.Config, opts 
 		Status:   coreauth.StatusActive,
 		Metadata: metadata,
 	}, nil
+}
+
+// NewKiroAPIKeyAuth validates a Kiro API key (ksk_...) by listing its models
+// and returns a "kiro" auth record for it. API keys cannot refresh, so the
+// record carries no expired or refresh_token field and the conductor never
+// tries to refresh it.
+func NewKiroAPIKeyAuth(ctx context.Context, client *http.Client, apiKey, email, profileArn string) (*coreauth.Auth, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	email = strings.TrimSpace(email)
+	profileArn = strings.TrimSpace(profileArn)
+	if apiKey == "" {
+		return nil, fmt.Errorf("kiro: api key is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	tok := kiroauth.Token{AccessToken: apiKey, AuthMethod: "api_key", ProfileArn: profileArn}
+	models, err := kiroauth.ListModels(ctx, client, tok)
+	if err != nil {
+		return nil, err
+	}
+
+	metadata := map[string]any{
+		kiroauth.MetaType:        "kiro",
+		kiroauth.MetaProvider:    "api_key",
+		kiroauth.MetaAuthMethod:  "api_key",
+		kiroauth.MetaAccessToken: apiKey,
+		kiroauth.MetaLastRefresh: time.Now().UTC().Format(time.RFC3339),
+		kiroauth.MetaModels:      kiroModelEntries(models),
+	}
+	if email != "" {
+		metadata["email"] = email
+	}
+	if profileArn != "" {
+		metadata[kiroauth.MetaProfileArn] = profileArn
+	}
+	// Kiro names models with dots (claude-sonnet-4.5); expose dashed aliases
+	// so clients that use the Anthropic spelling resolve too.
+	aliases := make([]any, 0)
+	for _, m := range models {
+		if strings.HasPrefix(m.ID, "claude-") && strings.Contains(m.ID, ".") {
+			aliases = append(aliases, map[string]any{"name": m.ID, "alias": strings.ReplaceAll(m.ID, ".", "-"), "fork": true})
+		}
+	}
+	if len(aliases) > 0 {
+		metadata["model_aliases"] = aliases
+	}
+
+	label := email
+	var fileName string
+	if email != "" {
+		fileName = "kiro-api_key-" + sanitizeKiroEmail(email) + ".json"
+	} else {
+		digest := sha256.Sum256([]byte(apiKey))
+		fileName = fmt.Sprintf("kiro-api_key-%x.json", digest[:6])
+		label = "Kiro API key"
+	}
+	return &coreauth.Auth{
+		ID:       fileName,
+		Provider: "kiro",
+		FileName: fileName,
+		Label:    label,
+		Status:   coreauth.StatusActive,
+		Metadata: metadata,
+	}, nil
+}
+
+// kiroModelEntries converts a Kiro model catalog into auth metadata entries.
+func kiroModelEntries(models []kiroauth.Model) []any {
+	entries := make([]any, 0, len(models))
+	for _, m := range models {
+		entry := map[string]any{"id": m.ID}
+		if m.Name != "" {
+			entry["name"] = m.Name
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+// sanitizeKiroEmail lowercases an email and replaces every rune outside
+// [a-z0-9@._-] with "_" so it is safe in a file name.
+func sanitizeKiroEmail(email string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '@' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, strings.ToLower(email))
 }
 
 func sanitizeKiroFileComponent(s string) string {

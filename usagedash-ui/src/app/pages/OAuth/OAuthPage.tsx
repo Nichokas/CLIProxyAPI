@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCredentials } from '~/lib/credentials';
 import { Badge, Button, PageHeader, Spinner, cx } from '~/components/ui';
 import { FlowModal } from './FlowModal';
+import { KiroModal } from './KiroModal';
 import { ProviderGlyph } from './FlowParts';
 import { LoginProxyPanel } from './LoginProxy';
 import { BUILTIN_PROVIDERS, FLOW_LABEL, countCredentials, usePluginProviders, type OAuthProvider } from './providers';
@@ -11,7 +12,7 @@ import { useOAuthFlows, type FlowState } from './useOAuthFlows';
 import { VertexModal } from './VertexModal';
 import s from './OAuthPage.module.css';
 
-type Dialog = { kind: 'oauth'; id: string } | { kind: 'vertex' } | { kind: 'siwc' };
+type Dialog = { kind: 'oauth'; id: string } | { kind: 'vertex' } | { kind: 'kiro' } | { kind: 'siwc' };
 
 /** Focus id for the Vertex dialog; not an OAuth provider key. */
 const VERTEX_FOCUS = '__vertex__';
@@ -39,7 +40,7 @@ export function OAuthPage() {
     // A running, failed or just-finished attempt is only reopened; otherwise sign-in starts at once.
     if (!flows.states[provider.id]?.status) void flows.start(provider.id);
   };
-  const openOther = (kind: 'vertex' | 'siwc') => {
+  const openOther = (kind: 'vertex' | 'kiro' | 'siwc') => {
     focused.current = kind === 'vertex' ? VERTEX_FOCUS : null;
     setDialog({ kind });
   };
@@ -134,6 +135,18 @@ export function OAuthPage() {
             }
           />
           <Row
+            icon={<ProviderGlyph icon={{ type: 'kiro' }} size={20} />}
+            name="Kiro"
+            description="Add a Kiro API key"
+            method="API key"
+            count={countOf('kiro')}
+            action={
+              <Button size="sm" onClick={() => openOther('kiro')}>
+                Add key
+              </Button>
+            }
+          />
+          <Row
             icon={<ProviderGlyph icon={{ type: 'codex' }} size={20} />}
             name="Bind SIWC"
             description="Attach Sign in with ChatGPT to a Codex credential"
@@ -170,6 +183,9 @@ export function OAuthPage() {
       )}
       {dialog?.kind === 'vertex' && (
         <VertexModal onClose={close} onImported={refreshCredentials} onViewCredentials={viewCredentials} />
+      )}
+      {dialog?.kind === 'kiro' && (
+        <KiroModal onClose={close} onImported={refreshCredentials} onViewCredentials={viewCredentials} />
       )}
       {dialog?.kind === 'siwc' && (
         <SiwcModal
