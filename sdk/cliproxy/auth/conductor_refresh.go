@@ -171,8 +171,21 @@ func (m *Manager) codexAutoRefreshUnavailable(a *Auth, now time.Time) bool {
 	return !hasSIWC
 }
 
+// kiroAutoRefreshUnavailable skips background refresh for Kiro credentials
+// without a refresh_token (such as Kiro API keys), which cannot refresh.
+// Runtime evaluators and Home retain control over their own refresh mechanisms.
+func (m *Manager) kiroAutoRefreshUnavailable(a *Auth) bool {
+	if a == nil || !strings.EqualFold(strings.TrimSpace(a.Provider), "kiro") || m.HomeEnabled() {
+		return false
+	}
+	if evaluator, ok := a.Runtime.(RefreshEvaluator); ok && evaluator != nil {
+		return false
+	}
+	return authMetadataString(a, "refresh_token") == ""
+}
+
 func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
-	if a == nil || m.codexAutoRefreshUnavailable(a, now) || m.shouldSkipAntigravityTOSRefresh(a) || m.antigravityRefreshPolicy(a).mode == "lazy" {
+	if a == nil || m.codexAutoRefreshUnavailable(a, now) || m.kiroAutoRefreshUnavailable(a) || m.shouldSkipAntigravityTOSRefresh(a) || m.antigravityRefreshPolicy(a).mode == "lazy" {
 		return false
 	}
 	if hasUnauthorizedAuthFailure(a) || hasDisabledInvalidGrantFailure(a) || hasClaudeAccountOnHoldDisabled(a) {
