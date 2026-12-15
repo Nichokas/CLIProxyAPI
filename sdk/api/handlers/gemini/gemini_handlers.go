@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 // geminiSSEKeepAliveFrame is an empty SSE frame used for Gemini SSE heartbeats.
@@ -277,7 +279,7 @@ func (h *GeminiAPIHandler) handleStreamGenerateContent(c *gin.Context, modelName
 				return
 			}
 			// Upstream failed immediately. Return proper error status and JSON.
-			h.WriteErrorResponse(c, errMsg)
+			h.writeGeminiErrorResponse(c, errMsg)
 			if errMsg != nil {
 				cliCancel(errMsg.Error)
 			} else {
@@ -296,7 +298,7 @@ func (h *GeminiAPIHandler) handleStreamGenerateContent(c *gin.Context, modelName
 						h.forwardGeminiStream(c, flusher, alt, func(err error) { cliCancel(err) }, make(chan []byte), pendingErrors)
 						return
 					}
-					h.WriteErrorResponse(c, errMsg)
+					h.writeGeminiErrorResponse(c, errMsg)
 					if errMsg != nil {
 						cliCancel(errMsg.Error)
 					} else {
@@ -355,7 +357,7 @@ func (h *GeminiAPIHandler) handleCountTokens(c *gin.Context, modelName string, r
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
 	resp, upstreamHeaders, errMsg := h.ExecuteCountWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, alt)
 	if errMsg != nil {
-		h.WriteErrorResponse(c, errMsg)
+		h.writeGeminiErrorResponse(c, errMsg)
 		cliCancel(errMsg.Error)
 		return
 	}
@@ -381,7 +383,7 @@ func (h *GeminiAPIHandler) handleGenerateContent(c *gin.Context, modelName strin
 	resp, upstreamHeaders, errMsg := h.ExecuteWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, alt)
 	stopKeepAlive()
 	if errMsg != nil {
-		h.WriteErrorResponse(c, errMsg)
+		h.writeGeminiErrorResponse(c, errMsg)
 		cliCancel(errMsg.Error)
 		return
 	}
@@ -425,7 +427,7 @@ func (h *GeminiAPIHandler) forwardGeminiStream(c *gin.Context, flusher http.Flus
 			if errMsg.Error != nil && errMsg.Error.Error() != "" {
 				errText = errMsg.Error.Error()
 			}
-			body := buildGeminiErrorResponseBody(status, errText)
+			body := withGeminiRetryInfo(buildGeminiErrorResponseBody(status, errText), status, errMsg.Error)
 			if alt == "" {
 				// Emit a raw Google APIError JSON frame without "event: error" or "data:"
 				// wrapping so google.golang.org/genai's iterateResponseStream decodes it
@@ -436,6 +438,45 @@ func (h *GeminiAPIHandler) forwardGeminiStream(c *gin.Context, flusher http.Flus
 			}
 		},
 	})
+}
+
+// writeGeminiErrorResponse writes errors in the Google RPC shape that
+// google.golang.org/genai decodes into APIError. Any other shape, such as the
+// proxy's own model_cooldown body, reaches the client as an opaque message
+// with no status or retry delay.
+func (h *GeminiAPIHandler) writeGeminiErrorResponse(c *gin.Context, errMsg *interfaces.ErrorMessage) {
+	h.WriteErrorResponseWithBody(c, errMsg, func(status int, body []byte, err error) []byte {
+		return withGeminiRetryInfo(buildGeminiErrorResponseBody(status, string(body)), status, err)
+	})
+}
+
+const geminiRetryInfoType = "type.googleapis.com/google.rpc.RetryInfo"
+
+// withGeminiRetryInfo adds the proxy's Retry-After to a 429 body as a
+// google.rpc.RetryInfo detail. Gemini clients such as agy retry by themselves
+// on a short delay and fail fast on a long one, reporting the delay so callers
+// like T3 Code can resume at the reset.
+func withGeminiRetryInfo(body []byte, status int, err error) []byte {
+	if status != http.StatusTooManyRequests || err == nil {
+		return body
+	}
+	seconds, errParse := strconv.Atoi(strings.TrimSpace(coreauth.SafeResponseHeaders(err).Get("Retry-After")))
+	if errParse != nil || seconds <= 0 {
+		return body
+	}
+	for _, detail := range ojson.GetBytesNoCopy(body, "error.details").Array() {
+		if detail.Get("@type").String() == geminiRetryInfoType {
+			return body
+		}
+	}
+	doc := ojson.NewDoc(body)
+	if errSet := doc.Set("error.details.-1", map[string]any{
+		"@type":      geminiRetryInfoType,
+		"retryDelay": strconv.Itoa(seconds) + "s",
+	}); errSet != nil {
+		return body
+	}
+	return doc.Bytes()
 }
 
 type geminiErrorResponse struct {
