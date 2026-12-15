@@ -388,3 +388,18 @@ func TestKiroExecutorIncompleteResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestKiroExecutorClampsXHighEffortForClaudeOpus55(t *testing.T) {
+	server, capture := newKiroTestServer(t, nil)
+	exec := NewKiroExecutor(&config.Config{})
+	payload := `{"model":"claude-opus-5.5","max_tokens":1024,"thinking":{"type":"adaptive"},"output_config":{"effort":"xhigh"},"messages":[{"role":"user","content":"hi"}]}`
+	req := cliproxyexecutor.Request{Model: "claude-opus-5.5", Payload: []byte(payload)}
+	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude}
+
+	if _, err := exec.Execute(context.Background(), newKiroTestAuth(server.URL, "social"), req, opts); err != nil {
+		t.Fatalf("Execute(xhigh) error = %v", err)
+	}
+	if got := ojson.GetBytes(capture.last(), "additionalModelRequestFields.output_config.effort").String(); got != "high" {
+		t.Fatalf("additionalModelRequestFields.output_config.effort = %q, want high (body=%s)", got, capture.last())
+	}
+}
