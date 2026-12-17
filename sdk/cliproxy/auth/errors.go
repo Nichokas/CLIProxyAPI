@@ -303,21 +303,25 @@ type authUnavailableError struct {
 	cause      error
 	base       *Error
 	retryAfter time.Duration
+	// quotaCooldown is set when at least one blocked candidate is out of quota,
+	// so the pool is rate limited until retryAfter rather than briefly down.
+	quotaCooldown bool
 }
 
-func newAuthUnavailableError(next, now time.Time) error {
-	return newAuthUnavailableErrorWithCause(next, now, nil)
+func newAuthUnavailableError(next, now time.Time, quotaCooldown bool) error {
+	return newAuthUnavailableErrorWithCause(next, now, nil, quotaCooldown)
 }
 
-func newAuthUnavailableErrorWithCause(next, now time.Time, cause error) error {
+func newAuthUnavailableErrorWithCause(next, now time.Time, cause error, quotaCooldown bool) error {
 	err := &Error{Code: "auth_unavailable", Message: "no auth available"}
 	if next.After(now) {
 		err.HTTPStatus = http.StatusServiceUnavailable
 		err.Retryable = true
 		return &authUnavailableError{
-			cause:      cause,
-			base:       err,
-			retryAfter: next.Sub(now),
+			cause:         cause,
+			base:          err,
+			retryAfter:    next.Sub(now),
+			quotaCooldown: quotaCooldown,
 		}
 	}
 	if cause != nil {
@@ -409,10 +413,17 @@ func (e *authUnavailableError) WithAuthError(cause *Error) error {
 		return cause
 	}
 	return &authUnavailableError{
-		cause:      e.cause,
-		base:       cause,
-		retryAfter: e.retryAfter,
+		cause:         e.cause,
+		base:          cause,
+		retryAfter:    e.retryAfter,
+		quotaCooldown: e.quotaCooldown,
 	}
+}
+
+// IsQuotaCooldown reports whether the pool is out of quota until its earliest
+// recovery, as opposed to a transient backoff such as an upstream overload.
+func (e *authUnavailableError) IsQuotaCooldown() bool {
+	return e != nil && e.quotaCooldown && e.retryAfter > 0
 }
 
 // Headers exposes only the locally computed recovery hint, never upstream headers.

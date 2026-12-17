@@ -96,6 +96,12 @@ func enrichAuthSelectionError(err error, providers []string, model string) error
 	if status <= 0 {
 		status = http.StatusServiceUnavailable
 	}
+	// Every credential is blocked and some are out of quota. Report a rate
+	// limit that resets when the first one recovers, so clients such as Claude
+	// Code and T3 Code resume then instead of treating it as an outage.
+	if isQuotaCooldown(err) {
+		status = http.StatusTooManyRequests
+	}
 
 	enriched := &coreauth.Error{
 		Code:       authErr.Code,

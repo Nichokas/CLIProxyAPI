@@ -1014,7 +1014,7 @@ func getAvailableAuthsWithPriorityModeForRequest(ctx context.Context, auths []*A
 			}, now, clientHeaders...)
 			return nil, newModelCooldownErrorForCandidates(model, providerForError, resetIn, nil, claudeCooldown, claudeSignals)
 		}
-		return nil, newAuthUnavailableError(earliest, now)
+		return nil, newAuthUnavailableError(earliest, now, cooldownCount > 0)
 	}
 
 	return availableAuthsFromPriorityBuckets(availableByPriority, allPriorities), nil
