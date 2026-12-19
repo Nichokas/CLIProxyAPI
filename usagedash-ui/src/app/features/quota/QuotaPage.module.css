@@ -294,9 +294,13 @@
   background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px);
 }
 
+/* Phones: the account table scrolls sideways inside the card instead of overflowing it. */
+.tableScroll {
+  overflow-x: auto;
+  margin-top: 18px;
+}
 .table {
   width: 100%;
-  margin-top: 18px;
   border-collapse: collapse;
   font-size: 13px;
 }
@@ -335,6 +339,10 @@
   height: 100%;
   background: var(--text-2);
   border-radius: 3px;
+}
+.meterNote {
+  color: var(--muted);
+  white-space: nowrap;
 }
 .linkButton {
   border: 0;
@@ -393,6 +401,9 @@
   }
   .tab {
     flex: none;
+  }
+  .meterTrack {
+    width: 48px;
   }
   .controls {
     gap: 8px;
