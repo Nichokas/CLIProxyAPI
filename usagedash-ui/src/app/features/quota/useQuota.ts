@@ -24,10 +24,15 @@ import { maskEmail } from '~/lib/format';
 import { connectionRevision, errorMessage } from '~/lib/resource';
 import { buildKiroLane, isKiroFile, parseKiroLimits } from './kiro';
 import { DAY_MS, appendSample, mergeHistory, type Account, type History } from './model';
+import { sessionWindowOf, type SessionWindow } from './session';
 
 /** Vendored quota providers plus the ones this panel reads itself. */
 export type QuotaType = QuotaProviderType | 'kiro';
-export type Lane = Omit<TimelineLane, 'provider'> & { provider: QuotaType };
+export type Lane = Omit<TimelineLane, 'provider'> & {
+  provider: QuotaType;
+  /** The account's rolling 5-hour window; absent when it reports none. Display only. */
+  session?: SessionWindow;
+};
 
 /** Provider order of the Quota tabs and cards. */
 export const QUOTA_TYPES: readonly QuotaType[] = [...QUOTA_TAB_ORDER, 'kiro'];
@@ -146,13 +151,15 @@ async function fetchLanes(key: string, file: AuthFileItem, type: QuotaType, now:
   }
   const fetcher = FETCHERS[type];
   const state = fetcher.buildSuccessState(await fetcher.fetchQuota(file, i18n.t.bind(i18n)));
-  return buildTimelineLanes({
+  const lanes: Lane[] = buildTimelineLanes({
     name: key,
     displayName,
     provider: type,
     quota: state as { status?: string },
     maxPeriodHours: 24 * 14,
   });
+  const session = sessionWindowOf(state);
+  return session ? lanes.map((lane) => ({ ...lane, session })) : lanes;
 }
 
 /** Connection this browser's whole local history was last sent on. */
@@ -337,5 +344,6 @@ export function entryAccounts(entry: QuotaEntry, label: string): Account[] {
     remaining: lane.remaining,
     resetAtMs: lane.anchorMs,
     periodHours: lane.periodHours,
+    session: lane.session,
   }));
 }

@@ -37,11 +37,13 @@ const claudeUsage = (f: Fake) => ({
   seven_day: { utilization: 100 - f.remaining, resets_at: iso(now + f.resetIn) },
   extra_usage: { is_enabled: false, monthly_limit: null, used_credits: null, utilization: null },
 });
+// The account lowest on its weekly quota has also spent its 5-hour window.
+const codexFiveHourUsed = (f: Fake) => { const used = Math.round(rnd() * 30); return f.remaining < 20 ? 100 : used; };
 const codexUsage = (f: Fake) => ({
   plan_type: 'pro',
   rate_limit: {
     allowed: true, limit_reached: false,
-    primary_window: { used_percent: Math.round(rnd() * 30), limit_window_seconds: 5 * H, reset_after_seconds: 2 * H, reset_at: now + 2 * H },
+    primary_window: { used_percent: codexFiveHourUsed(f), limit_window_seconds: 5 * H, reset_after_seconds: 2 * H, reset_at: now + 2 * H },
     secondary_window: { used_percent: 100 - f.remaining, limit_window_seconds: 7 * 24 * H, reset_after_seconds: f.resetIn, reset_at: now + f.resetIn },
   },
   credits: { has_credits: false, unlimited: false, balance: '0' },

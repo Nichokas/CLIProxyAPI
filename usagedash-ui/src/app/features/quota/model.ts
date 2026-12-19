@@ -7,6 +7,8 @@
  * rate (scaled by the "future usage" factor) and refills to 100% at each reset.
  */
 
+import type { SessionWindow } from './session';
+
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 
@@ -20,6 +22,8 @@ export interface Account {
   resetAtMs: number | null;
   /** Window length; resets repeat every period after `resetAtMs`. */
   periodHours: number | null;
+  /** The account's rolling 5-hour window, shown beside the main one; never pooled. */
+  session?: SessionWindow;
 }
 
 export interface Sample {

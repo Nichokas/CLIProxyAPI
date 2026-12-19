@@ -4,8 +4,9 @@ import { ProviderIcon, providerMeta } from '~/components/providers';
 import { Button, Dropdown, Empty, PageHeader, Segmented, Spinner, cx } from '~/components/ui';
 import { fmtDuration, fmtMonthDay, fmtRelative, fmtWeekdayTime } from '~/lib/format';
 import { useNow } from '~/lib/useNow';
-import { DAY_MS, HOUR_MS, buildPool, drainSeries, nextResetAfter, type Pool } from './model';
+import { DAY_MS, HOUR_MS, buildPool, drainSeries, nextResetAfter, type Account, type Pool } from './model';
 import { PoolChart, type ChartSeries } from './PoolChart';
+import { SESSION_PERIOD_HOURS, type SessionWindow } from './session';
 import { QUOTA_TYPES, entryAccounts, entryLabel, useQuota, type QuotaEntry, type QuotaType } from './useQuota';
 import s from './QuotaPage.module.css';
 
@@ -26,6 +27,27 @@ const PAST_DAYS = 3;
 const STATS_HORIZON_DAYS = 4;
 /** Providers hidden from the tab row unless the user has such a credential. */
 const OPTIONAL_TABS = new Set<QuotaType>(['copilot', 'plugin', 'kiro']);
+
+/** Next reset of a 5-hour window; a stale instant rolls forward by whole windows. */
+const sessionReset = (session: SessionWindow, now: number) =>
+  nextResetAfter({ resetAtMs: session.resetAtMs, periodHours: SESSION_PERIOD_HOURS }, now);
+
+/** "64% avg · resets in 1h 20m", or "2 of 5 at 0% · resets in 40m" while any account is out. */
+function sessionSummary(accounts: readonly Account[], now: number): { value: string; title: string } | null {
+  const reporting = accounts.filter((a): a is Account & { session: SessionWindow } => !!a.session);
+  if (reporting.length === 0) return null;
+  const empty = reporting.filter((a) => a.session.remaining <= 0);
+  const head = empty.length
+    ? `${empty.length} of ${reporting.length} at 0%`
+    : `${Math.round(reporting.reduce((sum, a) => sum + a.session.remaining, 0) / reporting.length)}% avg`;
+  // While accounts are out, the reset that matters is the first one bringing one back.
+  const resets = (empty.length ? empty : reporting)
+    .map((a) => sessionReset(a.session, now))
+    .filter((t): t is number => t !== null);
+  const value = resets.length ? `${head} · resets ${fmtRelative(Math.min(...resets), now)}` : head;
+  const title = reporting.map((a) => `${a.label}: ${Math.round(a.session.remaining)}%`).join('\n');
+  return { value, title };
+}
 
 const startOfDay = (t: number) => {
   const d = new Date(t);
@@ -222,6 +244,7 @@ function ProviderPool(props: PoolProps) {
       }),
     [accounts, history, now, from, to, burnWindowHours, usageFactor]
   );
+  const session = sessionSummary(accounts, now);
   const loading = entries.some((e) => e.status === 'loading' || e.status === 'idle');
   const failed = entries.filter((e) => e.status === 'error');
   const hasDailyDevinQuota = type === 'devin' && pool.accounts.some(({ account }) => account.periodHours === 24);
@@ -331,6 +354,7 @@ function ProviderPool(props: PoolProps) {
             }
           />
           <Stat label={`Burn, last ${burnWindowHours}h`} value={`${pool.burnPerHour.toFixed(1)}%/h`} />
+          {session && <Stat label="5h window" value={session.value} title={session.title} />}
         </dl>
       </div>
 
@@ -400,6 +424,18 @@ function Stat({ label, value, title }: { label: string; value: ReactNode; title?
   );
 }
 
+function Meter({ value, note }: { value: number; note?: string }) {
+  return (
+    <div className={s.meter}>
+      <div className={s.meterTrack}>
+        <div className={s.meterFill} style={{ width: `${value}%` }} />
+      </div>
+      <span className="tnum">{Math.round(value)}%</span>
+      {note && <span className={cx(s.meterNote, 'tnum')}>{note}</span>}
+    </div>
+  );
+}
+
 function AccountTable({
   pool,
   entries,
@@ -412,50 +448,62 @@ function AccountTable({
   onRefresh: (key: string) => void;
 }) {
   const entryFor = (id: string) => entries.find((e) => id === e.key || id.startsWith(`["${e.key}"`));
+  const hasSession = pool.accounts.some((a) => a.account.session);
   return (
-    <table className={s.table}>
-      <thead>
-        <tr>
-          <th>Account</th>
-          <th>Remaining</th>
-          <th>Burn</th>
-          <th>Empty</th>
-          <th>Next reset</th>
-          <th>Checked</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        {pool.accounts.map((a) => {
-          const entry = entryFor(a.account.id);
-          const checked = entry?.status === 'success' ? entry.fetchedAt : null;
-          const remaining = a.account.remaining ?? 0;
-          return (
-            <tr key={a.account.id}>
-              <td className={s.accountName}>{a.account.label}</td>
-              <td>
-                <div className={s.meter}>
-                  <div className={s.meterTrack}>
-                    <div className={s.meterFill} style={{ width: `${remaining}%` }} />
-                  </div>
-                  <span className="tnum">{Math.round(remaining)}%</span>
-                </div>
-              </td>
-              <td className="tnum">{a.burnPerHour.toFixed(1)}%/h</td>
-              <td className="tnum">{a.emptyAt ? `in ${fmtDuration(a.emptyAt - now)}` : '—'}</td>
-              <td className="tnum">{a.account.resetAtMs ? fmtRelative(nextResetAfter(a.account, now) as number, now) : '—'}</td>
-              <td className="tnum">{checked ? fmtRelative(checked, now) : '—'}</td>
-              <td>
-                {entry && (
-                  <button type="button" className={s.linkButton} onClick={() => onRefresh(entry.key)}>
-                    Refresh
-                  </button>
+    <div className={s.tableScroll}>
+      <table className={s.table}>
+        <thead>
+          <tr>
+            <th>Account</th>
+            <th>Remaining</th>
+            {hasSession && <th>5h</th>}
+            <th>Burn</th>
+            <th>Empty</th>
+            <th>Next reset</th>
+            <th>Checked</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {pool.accounts.map((a) => {
+            const entry = entryFor(a.account.id);
+            const checked = entry?.status === 'success' ? entry.fetchedAt : null;
+            const remaining = a.account.remaining ?? 0;
+            const session = a.account.session;
+            return (
+              <tr key={a.account.id}>
+                <td className={s.accountName}>{a.account.label}</td>
+                <td>
+                  <Meter value={remaining} />
+                </td>
+                {hasSession && (
+                  <td>
+                    {session ? (
+                      <Meter
+                        value={session.remaining}
+                        note={session.resetAtMs === null ? undefined : fmtRelative(sessionReset(session, now) as number, now)}
+                      />
+                    ) : (
+                      '—'
+                    )}
+                  </td>
                 )}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+                <td className="tnum">{a.burnPerHour.toFixed(1)}%/h</td>
+                <td className="tnum">{a.emptyAt ? `in ${fmtDuration(a.emptyAt - now)}` : '—'}</td>
+                <td className="tnum">{a.account.resetAtMs ? fmtRelative(nextResetAfter(a.account, now) as number, now) : '—'}</td>
+                <td className="tnum">{checked ? fmtRelative(checked, now) : '—'}</td>
+                <td>
+                  {entry && (
+                    <button type="button" className={s.linkButton} onClick={() => onRefresh(entry.key)}>
+                      Refresh
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
