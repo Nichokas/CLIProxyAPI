@@ -200,7 +200,7 @@ func BuildErrorResponseBodyWithError(status int, errText string, err error) []by
 	if errMarshal != nil {
 		return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"server_error","code":"internal_server_error"}}`, errText))
 	}
-	return payload
+	return alignUsageLimitReset(status, payload, err, time.Now())
 }
 
 var streamingKeepAliveTickerFactory func(interval time.Duration) (<-chan time.Time, func())
