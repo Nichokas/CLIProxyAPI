@@ -1020,6 +1020,13 @@ func ParseDevinTrailerError(payload []byte) (statusCode int, err error) {
 		}
 	case "resource_exhausted":
 		httpCode = http.StatusTooManyRequests
+	case "not_found":
+		// "This model is no longer available for your account" is not a
+		// transient failure. A 404 parks the model on this credential instead
+		// of a short backoff that would pose as the pool's next reset.
+		if strings.Contains(msgLower, "model") {
+			httpCode = http.StatusNotFound
+		}
 	case "unavailable":
 		httpCode = http.StatusServiceUnavailable
 	case "canceled":

@@ -42,6 +42,9 @@ func alignUsageLimitReset(status int, body []byte, err error, now time.Time) []b
 	switch {
 	case strings.EqualFold(errType, "usage_limit_reached"):
 	case errType == "" && strings.EqualFold(strings.TrimSpace(ojson.GetBytesNoCopy(body, "error.code").String()), "model_cooldown") && isQuotaCooldown(err):
+	case isPoolUnavailable(err) && isQuotaCooldown(err):
+		// Every credential is blocked for mixed reasons and some are out of
+		// quota; the locally built rate_limit_error body has no reset.
 	default:
 		return body
 	}
@@ -74,6 +77,11 @@ func isQuotaCooldown(err error) bool {
 	}
 	var marker quotaCooldownMarker
 	return errors.As(err, &marker) && marker != nil && marker.IsQuotaCooldown()
+}
+
+func isPoolUnavailable(err error) bool {
+	var authErr *coreauth.Error
+	return errors.As(err, &authErr) && authErr != nil && strings.TrimSpace(authErr.Code) == "auth_unavailable"
 }
 
 // UsageLimitRateLimitHeaders returns the Codex rate-limit snapshot headers for
