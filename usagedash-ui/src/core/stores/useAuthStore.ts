@@ -1,6 +1,6 @@
 /**
- * 认证状态管理
- * 从原项目 src/modules/login.js 和 src/core/connection.js 迁移
+ * Authentication state
+ * Migrated from src/modules/login.js and src/core/connection.js of the original project
  */
 
 import { create } from 'zustand';
@@ -23,12 +23,12 @@ const authStorage = new ObfuscatedStorageService(() => optionalLocalStorage);
 interface AuthStoreState extends AuthState {
   connectionStatus: ConnectionStatus;
 
-  // 操作
+  // Actions
   login: (credentials: LoginCredentials) => Promise<void>;
   logout: () => void;
   checkAuth: () => Promise<boolean>;
   restoreSession: () => Promise<boolean>;
-  /** 同步判断 restoreSession 是否会尝试自动登录（不产生副作用），用于决定首屏显示启动画面还是表单 */
+  /** Whether restoreSession will try to log in. No side effects; picks splash screen or form at startup. */
   hasRestorableSession: () => boolean;
   updateServerVersion: (version: string | null, buildDate?: string | null) => void;
   updateServerPluginSupport: (supportsPlugin: boolean) => void;
@@ -57,7 +57,7 @@ export const shouldTryKeylessLogin = (apiBase: string, managementKey: string): b
 export const useAuthStore = create<AuthStoreState>()(
   persist(
     (set, get) => ({
-      // 初始状态
+      // Initial state
       isAuthenticated: false,
       apiBase: '',
       managementKey: '',
@@ -67,7 +67,7 @@ export const useAuthStore = create<AuthStoreState>()(
       supportsPlugin: false,
       connectionStatus: 'disconnected',
 
-      // 恢复会话并自动登录
+      // Restore the session and log in automatically
       restoreSession: () => {
         if (restoreSessionPromise) return restoreSessionPromise;
 
@@ -109,6 +109,8 @@ export const useAuthStore = create<AuthStoreState>()(
               await get().login({ apiBase: resolvedBase, managementKey: '', rememberPassword: false });
               return true;
             } catch {
+              // The 401 logged out, which forgets the server. The form must keep offering it.
+              set({ apiBase: resolvedBase });
               return false;
             }
           }
@@ -130,7 +132,7 @@ export const useAuthStore = create<AuthStoreState>()(
         );
       },
 
-      // 登录
+      // Log in
       login: async (credentials) => {
         const apiBase = normalizeApiBase(credentials.apiBase);
         const managementKey = credentials.managementKey.trim();
@@ -153,7 +155,7 @@ export const useAuthStore = create<AuthStoreState>()(
           useQuotaStore.getState().clearQuotaCache();
           useQuotaStore.getState().clearCodexCreditOverageOperations();
 
-          // 测试连接 - 获取配置。只在 v8 路由不存在时诊断旧版后端。
+          // Test the connection by fetching the config. Probe for a legacy backend only if v8 routes are missing.
           try {
             await useConfigStore.getState().fetchConfig(true);
           } catch (error) {
@@ -172,7 +174,7 @@ export const useAuthStore = create<AuthStoreState>()(
             throw new DOMException('The management connection changed.', 'AbortError');
           }
 
-          // 登录成功
+          // Logged in
           set({
             isAuthenticated: true,
             apiBase,
@@ -192,7 +194,7 @@ export const useAuthStore = create<AuthStoreState>()(
         }
       },
 
-      // 登出
+      // Log out
       logout: () => {
         restoreSessionPromise = null;
         useNotificationStore.getState().clearSession();
@@ -213,7 +215,7 @@ export const useAuthStore = create<AuthStoreState>()(
         optionalLocalStorage.removeItem('isLoggedIn');
       },
 
-      // 检查认证状态
+      // Check the authentication state
       checkAuth: async () => {
         const { managementKey, apiBase } = get();
 
@@ -222,11 +224,11 @@ export const useAuthStore = create<AuthStoreState>()(
         }
 
         try {
-          // 重新配置客户端
+          // Reconfigure the client
           apiClient.setConfig({ apiBase, managementKey });
           set({ supportsPlugin: false });
 
-          // 验证连接
+          // Verify the connection
           await useConfigStore.getState().fetchConfig();
 
           set({
@@ -245,7 +247,7 @@ export const useAuthStore = create<AuthStoreState>()(
         }
       },
 
-      // 更新服务器版本
+      // Update the server version
       updateServerVersion: (version, buildDate) => {
         set({
           serverVersion: version || null,
@@ -290,7 +292,7 @@ export const useAuthStore = create<AuthStoreState>()(
   )
 );
 
-// 监听全局未授权事件
+// Listen for the global unauthorized event
 if (typeof window !== 'undefined') {
   window.addEventListener('unauthorized', () => {
     useAuthStore.getState().logout();

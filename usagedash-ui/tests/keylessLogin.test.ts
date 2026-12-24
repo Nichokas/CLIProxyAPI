@@ -16,7 +16,10 @@ mock.module('../src/core/stores/useConfigStore', () => ({
     getState: () => ({
       clearCache: () => {},
       fetchConfig: async () => {
-        if (sentKey === '' && !acceptsNoKey) throw Object.assign(new Error('401'), { status: 401 });
+        if (sentKey === '' && !acceptsNoKey) {
+          useAuthStore.getState().logout(); // what the client's 'unauthorized' event does
+          throw Object.assign(new Error('401'), { status: 401 });
+        }
       },
     }),
   },
@@ -41,5 +44,5 @@ test('a client outside trusted networks still gets the login form', async () => 
   acceptsNoKey = false;
   expect(await useAuthStore.getState().restoreSession()).toBe(false);
   expect(useAuthStore.getState().isAuthenticated).toBe(false);
-  expect(sentKey).toBe('');
+  expect(useAuthStore.getState().apiBase).toBe('https://usagedash.nich');
 });

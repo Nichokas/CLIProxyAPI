@@ -350,6 +350,16 @@ func (h *Handler) SetPostAuthPersistHook(hook coreauth.PostAuthHook) {
 // All requests (local and remote) require a valid management key.
 // Additionally, remote access requires allow-remote-management=true.
 func (h *Handler) Middleware() gin.HandlerFunc {
+	return h.middleware(false)
+}
+
+// MiddlewareV8 is Middleware that also accepts the panel without a key from
+// management.trusted-networks. The deprecated v0 routes always need the key.
+func (h *Handler) MiddlewareV8() gin.HandlerFunc {
+	return h.middleware(true)
+}
+
+func (h *Handler) middleware(acceptKeyless bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("X-CPA-VERSION", buildinfo.Version)
 		c.Header("X-CPA-COMMIT", buildinfo.Commit)
@@ -374,10 +384,13 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		}
 
 		snapshot := h.managementAuthSnapshot()
-		allowed, statusCode, errMsg := h.authenticateManagementKey(snapshot, clientIP, localClient, provided)
-		if !allowed {
-			c.AbortWithStatusJSON(statusCode, gin.H{"error": errMsg})
-			return
+		keyless := acceptKeyless && provided == "" && snapshot.allowsKeyless(c.Request, clientIP, localClient)
+		if !keyless {
+			allowed, statusCode, errMsg := h.authenticateManagementKey(snapshot, clientIP, localClient, provided)
+			if !allowed {
+				c.AbortWithStatusJSON(statusCode, gin.H{"error": errMsg})
+				return
+			}
 		}
 		if c.Request.Method != http.MethodOptions {
 			setHeader := func(id string) { c.Header(ServerIDHeader, id) }
@@ -410,6 +423,19 @@ func (h *Handler) managementAuthSnapshot() managementAuthConfig {
 		serverID:        h.cfg.ServerID,
 		trustedNetworks: h.cfg.RemoteManagement.TrustedNetworks,
 	}
+}
+
+// allowsKeyless reports whether the panel may skip the key for this request. It reads only the
+// config file: MANAGEMENT_PASSWORD admits clients that know it, not clients without a key.
+//
+// Trusting a network does not mean trusting the websites open in its browsers, and CORS allows
+// every origin. Browsers set Sec-Fetch-Site themselves, so a page cannot forge it, and only send
+// it over HTTPS or to localhost, which also rules out DNS rebinding.
+func (cfg managementAuthConfig) allowsKeyless(r *http.Request, clientIP string, localClient bool) bool {
+	return cfg.secretHash != "" &&
+		(cfg.allowRemote || localClient) &&
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" &&
+		inTrustedNetwork(clientIP, cfg.trustedNetworks)
 }
 
 // inTrustedNetwork reports whether clientIP matches an entry of management.trusted-networks.
@@ -495,11 +521,6 @@ func (h *Handler) authenticateManagementKey(cfg managementAuthConfig, clientIP s
 
 	if secretHash == "" && envSecret == "" {
 		return false, http.StatusForbidden, "remote management key not set"
-	}
-
-	if inTrustedNetwork(clientIP, cfg.trustedNetworks) {
-		reset()
-		return true, 0, ""
 	}
 
 	// A missing key is not a guess, so it does not count toward the IP ban. This lets the

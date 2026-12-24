@@ -8,6 +8,8 @@ available in the [management API guide](https://help.router-for.me/management/ap
 ## Access
 
 The v8 endpoints use the same management key and remote-access policy as v0.
+The control panel can skip the key from `management.trusted-networks`; other clients and
+v0 routes cannot.
 Send `Authorization: Bearer <management-key>` or `X-Management-Key: <management-key>`.
 OAuth callbacks validate a pending login state and do not require a management-key
 header. Home mode disables local management endpoints for both versions.
