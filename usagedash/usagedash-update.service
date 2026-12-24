@@ -1,0 +1,7 @@
+[Unit]
+Description=Build and install the newest usagedash commit
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/cliproxyapi/update.sh

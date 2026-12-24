@@ -844,7 +844,7 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 			HTTPStatus: http.StatusServiceUnavailable,
 		}, terminalCause)
 	}
-	return newAuthUnavailableErrorWithCause(earliest, now, lastCandidateErr)
+	return newAuthUnavailableErrorWithCause(earliest, now, lastCandidateErr, cooldownCount > 0)
 }
 
 func wrapImageGenerationNoCandidateError(err error, eligibility authSelectionEligibility, tried map[string]struct{}, hasDisabledCandidate func() bool) error {
@@ -1654,7 +1654,7 @@ func (m *modelScheduler) unavailableErrorLocked(provider, model string, predicat
 			HTTPStatus: http.StatusServiceUnavailable,
 		}, terminalCause)
 	}
-	return newAuthUnavailableErrorWithCause(earliest, now, lastCandidateErr)
+	return newAuthUnavailableErrorWithCause(earliest, now, lastCandidateErr, cooldownCount > 0)
 }
 
 func (m *modelScheduler) latestCandidateErrorWithTimeLocked(model string, predicate func(*scheduledAuth) bool) (error, time.Time, string) {

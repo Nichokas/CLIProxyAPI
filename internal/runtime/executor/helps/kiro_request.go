@@ -115,6 +115,7 @@ const (
 	kiroOrigin           = "AI_EDITOR"
 	kiroSystemAck        = "I will follow these instructions."
 	kiroToolFailedText   = "Tool execution failed"
+	kiroToolImageText    = "[image attached to this message]"
 	kiroMaxToolDescRunes = 10000
 )
 
@@ -223,7 +224,9 @@ func kiroUserFromClaude(content ojson.Result) (kiroMessage, error) {
 			}
 			user.Images = append(user.Images, img)
 		case "tool_result":
-			results = append(results, kiroToolResultFromClaude(block))
+			result, images := kiroToolResultFromClaude(block)
+			results = append(results, result)
+			user.Images = append(user.Images, images...)
 		}
 	}
 	user.Content = text.String()
@@ -261,11 +264,15 @@ func kiroImageFromClaude(source ojson.Result) (kiroImage, error) {
 	return kiroImage{Format: format, Source: kiroImageSource{Bytes: base64.StdEncoding.EncodeToString(raw)}}, nil
 }
 
-func kiroToolResultFromClaude(block ojson.Result) kiroToolResult {
+// kiroToolResultFromClaude converts a tool_result block. Kiro tool results
+// hold only text, so images move to the enclosing user message, where Kiro
+// accepts them, and leave a short marker behind.
+func kiroToolResultFromClaude(block ojson.Result) (kiroToolResult, []kiroImage) {
 	result := kiroToolResult{ToolUseID: block.Get("tool_use_id").String(), Status: "success"}
 	if block.Get("is_error").Bool() {
 		result.Status = "error"
 	}
+	var images []kiroImage
 	content := block.Get("content")
 	switch {
 	case content.Type == ojson.String:
@@ -277,6 +284,14 @@ func kiroToolResultFromClaude(block ojson.Result) kiroToolResult {
 				result.Content = append(result.Content, kiroText{Text: part.String()})
 			case part.Get("type").String() == "text":
 				result.Content = append(result.Content, kiroText{Text: part.Get("text").String()})
+			case part.Get("type").String() == "image":
+				img, err := kiroImageFromClaude(part.Get("source"))
+				if err != nil {
+					result.Content = append(result.Content, kiroText{Text: "[image omitted: " + err.Error() + "]"})
+					continue
+				}
+				images = append(images, img)
+				result.Content = append(result.Content, kiroText{Text: kiroToolImageText})
 			default:
 				result.Content = append(result.Content, kiroText{Text: part.Raw})
 			}
@@ -285,7 +300,7 @@ func kiroToolResultFromClaude(block ojson.Result) kiroToolResult {
 	if len(result.Content) == 0 {
 		result.Content = []kiroText{{Text: ""}}
 	}
-	return result
+	return result, images
 }
 
 func kiroAssistantFromClaude(content ojson.Result, stripReasoning bool) kiroMessage {

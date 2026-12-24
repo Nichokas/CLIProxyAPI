@@ -183,6 +183,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 		default:
 			models = registry.GetCodexProModels()
 		}
+		models = appendDistinctModels(models, s.codexLiveModelsForAuth(a))
 	case "kimi", "kimi-ai", "kimi.ai", "kimi.com":
 		models = registry.GetKimiModels()
 	case "xai":
@@ -209,7 +210,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 				}
 			}
 		} else {
-			models = registry.GetDevinModels()
+			models = s.devinModelsForAuth(a)
 		}
 		for _, model := range models {
 			if model != nil {
@@ -364,6 +365,9 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 	}
 	models = applyExcludedModels(models, excluded)
 	models = applyOAuthModelAliasForAuth(cfg, provider, authKind, a.Attributes, models)
+	if provider == "devin" && cfg != nil && cfg.Devin.BareModelNames {
+		models = appendDistinctModels(models, devinBareRoutes(models))
+	}
 	if ctx.Err() != nil {
 		return true
 	}
@@ -776,6 +780,77 @@ func applyModelNamespace(model *ModelInfo, provider, nativeID, routeID string) {
 	model.SourceModelID = prefix + nativeID
 	model.MetadataModelID = nativeID
 }
+
+// devinBareRoutes returns a <model> route for each published devin/<model>
+// route, executing the same Devin model. Excluded models and aliases are
+// already applied, so only routes that survived them get a bare twin.
+//
+// It also returns <model>-<effort> routes ("gemini-4-neon-high") for each
+// effort the model supports, because clients such as Antigravity's request
+// those names and would otherwise never reach Devin. A variant is published
+// only when Devin's own resolver maps <model>(<effort>) to that exact
+// upstream UID, so the route runs the effort its name promises.
+func devinBareRoutes(models []*ModelInfo) []*ModelInfo {
+	var out []*ModelInfo
+	for _, model := range models {
+		if model == nil {
+			continue
+		}
+		bare, ok := strings.CutPrefix(model.ID, "devin/")
+		if !ok || bare == "" {
+			continue
+		}
+		clone := *model
+		clone.ID = bare
+		out = append(out, &clone)
+		if dotted := dottedVersionID(bare); dotted != bare {
+			twin := *model
+			twin.ID = dotted
+			out = append(out, &twin)
+		}
+		if model.Thinking == nil {
+			continue
+		}
+		for _, level := range model.Thinking.Levels {
+			if !devinVariantEfforts[level] {
+				continue
+			}
+			variantID := bare + "-" + level
+			if helps.ResolveDevinChatModelUID(bare, level, 0) != variantID {
+				continue
+			}
+			variant := *model
+			variant.ID = variantID
+			variant.SourceModelID = "devin/" + variantID
+			variant.MetadataModelID = variantID
+			// The name fixes the effort, so the variant takes no thinking config of its own.
+			variant.Thinking = nil
+			if variant.DisplayName != "" {
+				variant.DisplayName += " (" + strings.ToUpper(level[:1]) + level[1:] + ")"
+			}
+			out = append(out, &variant)
+		}
+	}
+	return out
+}
+
+// dottedVersionID spells the first version in a Devin id the way other
+// providers do: Devin publishes gpt-6-3-astra, Codex requests gpt-6.3-astra.
+// Only the first <digit>-<digit> changes, so gpt-6-3-astra becomes
+// gpt-6.3-astra and claude-opus-4-6-1m becomes claude-opus-4.6-1m.
+func dottedVersionID(id string) string {
+	for i := 1; i+1 < len(id); i++ {
+		if id[i] == '-' && isASCIIDigit(id[i-1]) && isASCIIDigit(id[i+1]) {
+			return id[:i] + "." + id[i+1:]
+		}
+	}
+	return id
+}
+
+func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+// devinVariantEfforts are the efforts other providers put in model names.
+var devinVariantEfforts = map[string]bool{"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
 
 func setCopilotModelDisplayName(model *ModelInfo, nativeID string) {
 	displayName := strings.TrimSpace(model.DisplayName)

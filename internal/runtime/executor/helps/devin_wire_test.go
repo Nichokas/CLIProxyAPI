@@ -313,6 +313,18 @@ func TestParseDevinTrailerError(t *testing.T) {
 		t.Errorf("status code = %d, want 502 for fallback gateway error", code)
 	}
 
+	modelGoneJSON := []byte(`{"error":{"code":"not_found","message":"This model is no longer available for your account. Please switch to a different model."}}`)
+	code, _ = ParseDevinTrailerError(modelGoneJSON)
+	if code != 404 {
+		t.Errorf("status code = %d, want 404 for a model the account no longer has", code)
+	}
+
+	otherNotFoundJSON := []byte(`{"error":{"code":"not_found","message":"session not found"}}`)
+	code, _ = ParseDevinTrailerError(otherNotFoundJSON)
+	if code != 502 {
+		t.Errorf("status code = %d, want 502 for a non-model not_found", code)
+	}
+
 	canceledJSON := []byte(`{"error":{"code":"canceled","message":"client canceled"}}`)
 	code, err = ParseDevinTrailerError(canceledJSON)
 	if code != 499 {

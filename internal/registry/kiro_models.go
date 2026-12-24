@@ -6,6 +6,9 @@ import "strings"
 // no ListAvailableModels snapshot. IDs are Kiro's own (dotted versions).
 var kiroModelDefinitions = []*ModelInfo{
 	kiroModel("auto", "Auto (Kiro)", nil),
+	kiroModel("claude-opus-5.5", "Claude Opus 5.5 (Kiro)", kiroClaudeEffort()),
+	kiroModel("claude-sonnet-5.5", "Claude Sonnet 5.5 (Kiro)", kiroClaudeEffort()),
+	kiroModel("claude-haiku-5.5", "Claude Haiku 5.5 (Kiro)", &ThinkingSupport{Min: 1024, Max: 32000, ZeroAllowed: true}),
 	kiroModel("claude-opus-5", "Claude Opus 5 (Kiro)", kiroClaudeEffort()),
 	kiroModel("claude-sonnet-5", "Claude Sonnet 5 (Kiro)", kiroClaudeEffort()),
 	kiroModel("claude-opus-4.6", "Claude Opus 4.6 (Kiro)", kiroClaudeEffort()),
@@ -18,7 +21,7 @@ var kiroModelDefinitions = []*ModelInfo{
 }
 
 func kiroClaudeEffort() *ThinkingSupport {
-	return &ThinkingSupport{Levels: []string{"low", "medium", "high", "max"}}
+	return &ThinkingSupport{Levels: []string{"low", "medium", "high", "xhigh", "max"}}
 }
 
 func kiroModel(id, name string, thinking *ThinkingSupport) *ModelInfo {

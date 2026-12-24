@@ -60,6 +60,8 @@ func (s *Server) registerManagementV8Routes() {
 	v8.POST("/observability/usage/models/groups", s.mgmt.PostModelUsageGroup)
 	v8.DELETE("/observability/usage/models/groups", s.mgmt.DeleteModelUsageGroup)
 	v8.GET("/observability/requests/in-flight", s.mgmt.GetInFlightRequests)
+	v8.GET("/observability/quota/history", s.mgmt.GetQuotaHistory)
+	v8.POST("/observability/quota/history", s.mgmt.PostQuotaHistory)
 
 	v8.GET("/credentials", s.mgmt.ListAuthFiles)
 	v8.POST("/credentials", s.mgmt.UploadAuthFileV8)

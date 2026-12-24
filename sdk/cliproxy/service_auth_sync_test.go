@@ -1917,3 +1917,69 @@ func TestEndToEndAuthFilePatch_RestoresModelsInV1ModelsWithoutRestart(t *testing
 		t.Fatalf("expected inference execution to use fresh token after PATCH, got resp=%q err=%v", string(resp.Payload), errExec)
 	}
 }
+
+func TestHandleAuthUpdates_GenerationBumpBeforeRegistrationStillRegistersModels(t *testing.T) {
+	reg := internalregistry.GetGlobalRegistry()
+	authID := "kiro-generation-bump-auth.json"
+	reg.UnregisterClient(authID)
+	t.Cleanup(func() {
+		reg.UnregisterClient(authID)
+	})
+
+	manager := coreauth.NewManager(nil, nil, nil)
+	service := &Service{
+		cfg:         &config.Config{},
+		coreManager: manager,
+	}
+
+	kiroAuth := &coreauth.Auth{
+		ID:       authID,
+		FileName: authID,
+		Provider: "kiro",
+		Status:   coreauth.StatusActive,
+		Attributes: map[string]string{
+			"model_aliases": `[{"name":"claude-opus-5.5","alias":"claude-opus-5-5","fork":true}]`,
+		},
+		Metadata: map[string]any{
+			"type":         "kiro",
+			"auth_method":  "api_key",
+			"access_token": "ksk_test",
+			"models": []any{
+				map[string]any{"id": "claude-opus-5.5", "name": "Claude Opus 5.5"},
+			},
+		},
+	}
+
+	// Simulate an in-flight background state update (such as a failed refresh or MarkResult)
+	// incrementing Generation between coreManager.Register and the model registration task.
+	var bumped atomic.Bool
+	modelRegistrationTaskHook = func() {
+		if bumped.CompareAndSwap(false, true) {
+			manager.MarkResult(context.Background(), coreauth.Result{
+				AuthID:   authID,
+				Provider: "kiro",
+				Model:    "claude-opus-5.5",
+				Success:  true,
+			})
+		}
+	}
+	t.Cleanup(func() {
+		modelRegistrationTaskHook = nil
+	})
+
+	service.handleAuthUpdate(context.Background(), watcher.AuthUpdate{
+		Action: watcher.AuthUpdateActionAdd,
+		ID:     authID,
+		Auth:   kiroAuth,
+	})
+
+	if !bumped.Load() {
+		t.Fatal("expected modelRegistrationTaskHook to run")
+	}
+	if !reg.ClientSupportsModel(authID, "claude-opus-5.5") {
+		t.Fatalf("expected claude-opus-5.5 to be registered, got models=%+v", reg.GetModelsForClient(authID))
+	}
+	if !reg.ClientSupportsModel(authID, "claude-opus-5-5") {
+		t.Fatalf("expected dashed alias claude-opus-5-5 to be registered, got models=%+v", reg.GetModelsForClient(authID))
+	}
+}

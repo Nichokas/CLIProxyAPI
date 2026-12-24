@@ -3,6 +3,7 @@ package helps
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -1019,6 +1020,13 @@ func ParseDevinTrailerError(payload []byte) (statusCode int, err error) {
 		}
 	case "resource_exhausted":
 		httpCode = http.StatusTooManyRequests
+	case "not_found":
+		// "This model is no longer available for your account" is not a
+		// transient failure. A 404 parks the model on this credential instead
+		// of a short backoff that would pose as the pool's next reset.
+		if strings.Contains(msgLower, "model") {
+			httpCode = http.StatusNotFound
+		}
 	case "unavailable":
 		httpCode = http.StatusServiceUnavailable
 	case "canceled":
@@ -1273,4 +1281,27 @@ func BuildDevinUpstreamResponseLogBody(respLog *DevinUpstreamResponseLog, intera
 		}
 	}
 	return buf.Bytes()
+}
+
+// DevinCliModelConfigsPath is the unary Connect-RPC endpoint that lists the
+// models an account can use.
+const DevinCliModelConfigsPath = "/exa.api_server_pb.ApiServerService/GetCliModelConfigs"
+
+// NewDevinCliModelConfigsRequest builds a GetCliModelConfigs request. The
+// response decodes with registry.ParseDevinModelConfigs.
+func NewDevinCliModelConfigsRequest(ctx context.Context, baseURL, apiKey string) (*http.Request, error) {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = DevinDefaultBaseURL
+	}
+	body := protowire.AppendTag(nil, 1, protowire.BytesType)
+	body = protowire.AppendBytes(body, BuildDevinClientMetadataBytes(apiKey, "", ""))
+	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+DevinCliModelConfigsPath, bytes.NewReader(body))
+	if errReq != nil {
+		return nil, errReq
+	}
+	req.Header.Set("Authorization", "Basic "+apiKey+"-"+apiKey)
+	req.Header.Set("Content-Type", "application/proto")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("User-Agent", "connect-go/1.19.1 (go1.25.0)")
+	return req, nil
 }

@@ -96,6 +96,12 @@ func enrichAuthSelectionError(err error, providers []string, model string) error
 	if status <= 0 {
 		status = http.StatusServiceUnavailable
 	}
+	// Every credential is blocked and some are out of quota. Report a rate
+	// limit that resets when the first one recovers, so clients such as Claude
+	// Code and T3 Code resume then instead of treating it as an outage.
+	if isQuotaCooldown(err) {
+		status = http.StatusTooManyRequests
+	}
 
 	enriched := &coreauth.Error{
 		Code:       authErr.Code,
@@ -118,6 +124,12 @@ func enrichAuthSelectionError(err error, providers []string, model string) error
 
 // WriteErrorResponse writes an error message to the response writer using the HTTP status embedded in the message.
 func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.ErrorMessage) {
+	h.WriteErrorResponseWithBody(c, msg, nil)
+}
+
+// WriteErrorResponseWithBody is WriteErrorResponse with formatBody, when set,
+// rewriting the error body into the client protocol's error shape.
+func (h *BaseAPIHandler) WriteErrorResponseWithBody(c *gin.Context, msg *interfaces.ErrorMessage, formatBody func(status int, body []byte, err error) []byte) {
 	status := http.StatusInternalServerError
 	if msg != nil && msg.StatusCode > 0 {
 		status = msg.StatusCode
@@ -161,6 +173,9 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 		errCause = msg.Error
 	}
 	body := BuildErrorResponseBodyWithError(status, errText, errCause)
+	if formatBody != nil {
+		body = formatBody(status, body, errCause)
+	}
 	// Append first to preserve upstream response logs, then drop duplicate payloads if already recorded.
 	var previous []byte
 	if existing, exists := c.Get("API_RESPONSE"); exists {
